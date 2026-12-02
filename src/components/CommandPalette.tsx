@@ -15,7 +15,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { getConnectionPrefix, getProviderSpec, isSearchProvider } from "../shared/catalog.ts";
+import {
+  getConnectionPrefix,
+  getProviderSpec,
+  isNonLlmProvider,
+} from "../shared/catalog.ts";
 import { useFocusTrap } from "../lib/useFocusTrap.ts";
 import { useTheme } from "../lib/theme.ts";
 import type { Combo, ProviderConnection } from "../types/gateway.ts";
@@ -212,7 +216,7 @@ export function CommandPalette({
 
     const seenModels = new Set<string>();
     for (const conn of connections) {
-      if (!conn.isActive || isSearchProvider(conn.provider)) continue;
+      if (!conn.isActive || isNonLlmProvider(conn.provider)) continue;
       const spec = getProviderSpec(conn.provider);
       const prefix = getConnectionPrefix(conn);
       const modelIds = Array.from(

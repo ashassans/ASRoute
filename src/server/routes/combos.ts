@@ -14,6 +14,7 @@ import {
   getModelSpec,
   getModelUnitCost,
   isModelKnownFree,
+  isNonLlmProvider,
   isSearchProvider,
   matchPresetForConnection,
   READY_MADE_COMBO_PRESETS,
@@ -54,11 +55,11 @@ export async function validateLlmComboConnections(
       error: "One or more selected provider connections were not found.",
     };
   }
-  if (rows.some((r) => isSearchProvider(r.provider))) {
+  if (rows.some((r) => isNonLlmProvider(r.provider))) {
     return {
       ok: false,
       error:
-        "Web search providers (Tavily, Brave Search, Exa) cannot be added to AI combos.",
+        "Web search and audio/TTS providers cannot be added to AI combos.",
     };
   }
   return { ok: true };
@@ -205,7 +206,7 @@ combosRouter.post(
       const seen = new Set<string>();
 
       for (const conn of activeConns) {
-        if (isSearchProvider(conn.provider)) continue;
+        if (isNonLlmProvider(conn.provider)) continue;
         const healthMap = parseModelHealth(conn.modelHealth);
         const connModels = Array.from(
           new Set([
@@ -340,7 +341,7 @@ export function buildReadyMadeComboTiers(
   const seen = new Set<string>();
 
   for (const conn of activeConns) {
-    if (isSearchProvider(conn.provider)) continue;
+    if (isNonLlmProvider(conn.provider)) continue;
     const prefix = getConnectionPrefix(conn);
     const matchedPreset = matchPresetForConnection(conn);
     const healthMap = parseModelHealth(conn.modelHealth);
@@ -489,12 +490,12 @@ combosRouter.post(
         );
 
       const activeLlmConns = activeConns.filter(
-        (c) => !isSearchProvider(c.provider)
+        (c) => !isNonLlmProvider(c.provider)
       );
       if (activeLlmConns.length === 0) {
         return res.status(400).json({
           error:
-            "Connect and enable at least one AI model provider first. Web search providers cannot be combined into AI combos.",
+            "Connect and enable at least one AI model provider first. Search and audio providers cannot be combined into AI chat combos.",
         });
       }
 

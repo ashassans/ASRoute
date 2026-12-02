@@ -126,6 +126,30 @@ const PROVIDER_VISUAL_MAP: Record<string, ProviderVisualStyle> = {
     softBg: "rgba(13, 148, 136, 0.15)",
     border: "rgba(13, 148, 136, 0.36)",
   },
+  elevenlabs: {
+    short: "El",
+    color: "#EC4899",
+    softBg: "rgba(236, 72, 153, 0.15)",
+    border: "rgba(236, 72, 153, 0.36)",
+  },
+  deepgram: {
+    short: "Dg",
+    color: "#14B8A6",
+    softBg: "rgba(20, 184, 166, 0.15)",
+    border: "rgba(20, 184, 166, 0.36)",
+  },
+  cartesia: {
+    short: "Ct",
+    color: "#8B5CF6",
+    softBg: "rgba(139, 92, 246, 0.15)",
+    border: "rgba(139, 92, 246, 0.36)",
+  },
+  "fish-audio": {
+    short: "Fa",
+    color: "#F59E0B",
+    softBg: "rgba(245, 158, 11, 0.15)",
+    border: "rgba(245, 158, 11, 0.36)",
+  },
   ollama: {
     short: "Ol",
     color: "#64748B",

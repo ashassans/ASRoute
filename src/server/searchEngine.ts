@@ -7,7 +7,11 @@ import {
   providerConnections,
   requestLogs,
 } from "../db/schema.ts";
-import { getProviderSpec, isSearchProvider } from "../shared/catalog.ts";
+import {
+  getProviderSpec,
+  isNonLlmProvider,
+  isSearchProvider,
+} from "../shared/catalog.ts";
 import type {
   FallbackHop,
   GatewayExtractFailedItem,
@@ -878,7 +882,7 @@ async function synthesizeSearchAnswer(params: {
 
     const now = Date.now();
     const llmConns = userConns
-      .filter((c) => !isSearchProvider(c.provider))
+      .filter((c) => !isNonLlmProvider(c.provider))
       .filter((c) => !(c.cooldownUntil && new Date(c.cooldownUntil).getTime() > now))
       .sort((a, b) => {
         const fastOrder = ["gemini", "groq", "cerebras", "openai", "openrouter"];

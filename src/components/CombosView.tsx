@@ -21,7 +21,7 @@ import {
   ROUTING_STRATEGIES,
   getConnectionPrefix,
   getProviderSpec,
-  isSearchProvider,
+  isNonLlmProvider,
 } from "../shared/catalog.ts";
 import { ToggleSwitch } from "./ToggleSwitch.tsx";
 import { getComboAccent, getProviderVisual } from "../lib/providerVisuals.ts";
@@ -308,7 +308,7 @@ export function CombosView({
   } | null>(null);
 
   const llmConnections = connections.filter(
-    (c) => !isSearchProvider(c.provider)
+    (c) => !isNonLlmProvider(c.provider)
   );
   const connMap = new Map(connections.map((c) => [c.id, c]));
 
@@ -399,7 +399,7 @@ export function CombosView({
       combo.tiers
         .filter((t) => {
           const c = connMap.get(t.connectionId);
-          return !c || !isSearchProvider(c.provider);
+          return !c || !isNonLlmProvider(c.provider);
         })
         .map((t) => ({
           connectionId: t.connectionId,
@@ -447,13 +447,13 @@ export function CombosView({
       onNotify("Add at least one AI provider tier.", "error");
       return;
     }
-    const hasSearchTier = tiers.some((t) => {
+    const hasNonLlmTier = tiers.some((t) => {
       const conn = connMap.get(t.connectionId);
-      return conn ? isSearchProvider(conn.provider) : false;
+      return conn ? isNonLlmProvider(conn.provider) : false;
     });
-    if (hasSearchTier) {
+    if (hasNonLlmTier) {
       onNotify(
-        "Web search providers cannot be combined into AI combos.",
+        "Web search and audio providers cannot be combined into AI chat combos.",
         "error"
       );
       return;
@@ -834,9 +834,9 @@ export function CombosView({
         </div>
       </div>
 
-      {llmConnections.length === 0 && connections.some((c) => isSearchProvider(c.provider)) && (
+      {llmConnections.length === 0 && connections.some((c) => isNonLlmProvider(c.provider)) && (
         <div className="bg-surface border border-hairline rounded-lg px-4 py-3 text-xs text-ink-muted">
-          Web Search providers (Tavily, Brave Search, Exa) are kept separate in the <span className="text-ink font-medium">Search</span> tab and cannot be combined with AI models. Connect at least one AI model provider to build combos.
+          Web Search and Audio providers are kept separate in their own tabs and cannot be combined with AI chat models. Connect at least one AI model provider to build combos.
         </div>
       )}
 

@@ -6,6 +6,7 @@ import { providerConnections } from "../../db/schema.ts";
 import {
   getProviderSpec,
   hasFreeModelSuffix,
+  isNonLlmProvider,
   isSearchProvider,
 } from "../../shared/catalog.ts";
 import type { ModelHealthEntry } from "../../types/gateway.ts";
@@ -766,9 +767,9 @@ export async function testConnectionModelsBatch(
     throw new ProviderRouteError("Provider connection not found", 404);
   }
 
-  if (isSearchProvider(conn.provider)) {
+  if (isNonLlmProvider(conn.provider)) {
     throw new ProviderRouteError(
-      "Search providers do not support LLM model checks.",
+      `${isSearchProvider(conn.provider) ? "Search" : "Audio/TTS"} providers do not support LLM chat model checks.`,
       400
     );
   }

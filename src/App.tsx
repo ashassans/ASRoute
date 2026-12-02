@@ -18,9 +18,13 @@ import {
   Server,
   Settings,
   Terminal,
+  Volume2,
   X,
 } from "lucide-react";
 import {
+  AUDIO_PROVIDER_PRESETS,
+  isAudioProvider,
+  isNonLlmProvider,
   isSearchProvider,
   LLM_PROVIDER_PRESETS,
   SEARCH_PROVIDER_PRESETS,
@@ -62,6 +66,7 @@ type NavTab =
   | "keys"
   | "search"
   | "search-providers"
+  | "audio-providers"
   | "logs"
   | "playground";
 
@@ -79,6 +84,7 @@ const NAV_ITEMS: Array<{
   { id: "keys", label: "API Keys", icon: KeyRound, accent: "#D97706" },
   { id: "search", label: "Search", icon: Search, accent: "#0891B2" },
   { id: "search-providers", label: "Search Providers", icon: Globe, accent: "#0D9488" },
+  { id: "audio-providers", label: "Audio Providers", icon: Volume2, accent: "#EC4899" },
   { id: "logs", label: "Live Logs", icon: Activity, accent: "#EA580C" },
   { id: "playground", label: "Playground", icon: Terminal, accent: "#2563EB" },
 ];
@@ -92,6 +98,7 @@ const VALID_TABS = new Set<NavTab>([
   "keys",
   "search",
   "search-providers",
+  "audio-providers",
   "logs",
   "playground",
 ]);
@@ -1051,7 +1058,7 @@ export default function App() {
                   <span className="relative z-10 font-mono text-xs text-ink-muted tabular-nums">
                     {
                       workspace.connections.filter(
-                        (c) => !isSearchProvider(c.provider)
+                        (c) => !isNonLlmProvider(c.provider)
                       ).length
                     }
                   </span>
@@ -1067,6 +1074,20 @@ export default function App() {
                       return sc > 0
                         ? `${sc}/${SEARCH_PROVIDER_PRESETS.length}`
                         : SEARCH_PROVIDER_PRESETS.length;
+                    })()}
+                  </span>
+                )}
+                {item.id === "audio-providers" && (
+                  <span className="relative z-10 font-mono text-xs text-ink-muted tabular-nums">
+                    {(() => {
+                      const ac = workspace
+                        ? workspace.connections.filter((c) =>
+                            isAudioProvider(c.provider)
+                          ).length
+                        : 0;
+                      return ac > 0
+                        ? `${ac}/${AUDIO_PROVIDER_PRESETS.length}`
+                        : AUDIO_PROVIDER_PRESETS.length;
                     })()}
                   </span>
                 )}
@@ -1206,7 +1227,7 @@ export default function App() {
                         <span className="relative z-10 font-mono text-xs text-ink-muted tabular-nums">
                           {
                             workspace.connections.filter(
-                              (c) => !isSearchProvider(c.provider)
+                              (c) => !isNonLlmProvider(c.provider)
                             ).length
                           }
                         </span>
@@ -1222,6 +1243,20 @@ export default function App() {
                             return sc > 0
                               ? `${sc}/${SEARCH_PROVIDER_PRESETS.length}`
                               : SEARCH_PROVIDER_PRESETS.length;
+                          })()}
+                        </span>
+                      )}
+                      {item.id === "audio-providers" && (
+                        <span className="relative z-10 font-mono text-xs text-ink-muted tabular-nums">
+                          {(() => {
+                            const ac = workspace
+                              ? workspace.connections.filter((c) =>
+                                  isAudioProvider(c.provider)
+                                ).length
+                              : 0;
+                            return ac > 0
+                              ? `${ac}/${AUDIO_PROVIDER_PRESETS.length}`
+                              : AUDIO_PROVIDER_PRESETS.length;
                           })()}
                         </span>
                       )}
@@ -1438,14 +1473,17 @@ export default function App() {
                 )}
                 {(activeTab === "provider-list" ||
                   activeTab === "provider-connected" ||
-                  activeTab === "search-providers") && (
+                  activeTab === "search-providers" ||
+                  activeTab === "audio-providers") && (
                   <ProvidersView
                     section={
                       activeTab === "provider-list"
                         ? "list"
                         : activeTab === "search-providers"
                           ? "search"
-                          : "connected"
+                          : activeTab === "audio-providers"
+                            ? "audio"
+                            : "connected"
                     }
                     connections={workspace.connections}
                     serverGeminiKeyAvailable={Boolean(
@@ -1457,7 +1495,9 @@ export default function App() {
                           ? "provider-list"
                           : sec === "search"
                             ? "search-providers"
-                            : "provider-connected"
+                            : sec === "audio"
+                              ? "audio-providers"
+                              : "provider-connected"
                       )
                     }
                     onOpenSearchTab={() => navigateTab("search")}

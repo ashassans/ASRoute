@@ -15,10 +15,12 @@ import {
   Search,
   Square,
   Trash2,
+  Volume2,
   X,
   Zap,
 } from "lucide-react";
 import {
+  AUDIO_PROVIDER_PRESETS,
   LLM_PROVIDER_PRESETS,
   PROVIDER_CATALOG,
   PROVIDER_PRESET_CATEGORIES,
@@ -29,6 +31,8 @@ import {
   getConnectionPrefix,
   getProviderSpec,
   hasFreeModelSuffix,
+  isAudioProvider,
+  isNonLlmProvider,
   isSearchProvider,
   matchPresetForConnection,
 } from "../shared/catalog.ts";
@@ -38,10 +42,10 @@ import { useFocusTrap } from "../lib/useFocusTrap.ts";
 import type { BootstrapPayload, ProviderConnection } from "../types/gateway.ts";
 
 interface ProvidersViewProps {
-  section: "list" | "connected" | "search";
+  section: "list" | "connected" | "search" | "audio";
   connections: ProviderConnection[];
   serverGeminiKeyAvailable?: boolean;
-  onNavigateSection?: (section: "list" | "connected" | "search") => void;
+  onNavigateSection?: (section: "list" | "connected" | "search" | "audio") => void;
   onOpenSearchTab?: () => void;
   onRefresh: () => Promise<void>;
   onUpdateWorkspace: React.Dispatch<React.SetStateAction<BootstrapPayload | null>>;
@@ -92,7 +96,10 @@ export function ProvidersView({
   );
   const [showQuickCustomize, setShowQuickCustomize] = useState(false);
   const [providerCategory, setProviderCategory] = useState<
-    "all" | "connected" | "free" | Exclude<ProviderPresetCategory, "search">
+    | "all"
+    | "connected"
+    | "free"
+    | Exclude<ProviderPresetCategory, "search" | "audio">
   >("all");
   const [freeTierFilter, setFreeTierFilter] = useState<
     "all" | "any-free" | ProviderFreeTier
@@ -198,8 +205,14 @@ export function ProvidersView({
   }, [showAdd, openMenuId]);
 
   const selectedSpec = getProviderSpec(provider);
-  const llmConnections = connections.filter((c) => !isSearchProvider(c.provider));
+  const llmConnections = connections.filter((c) => !isNonLlmProvider(c.provider));
   const searchConnections = connections.filter((c) => isSearchProvider(c.provider));
+  const audioConnections = connections.filter((c) => isAudioProvider(c.provider));
+  const ttsCapableLlmConnections = connections.filter(
+    (c) =>
+      c.isActive &&
+      ["openai", "gemini", "groq", "custom"].includes(c.provider)
+  );
 
   const openModal = (initialProvider = "openai") => {
     resetModalModelCheck();
@@ -306,7 +319,7 @@ export function ProvidersView({
   };
 
   const modalModelsToCheck = useMemo(() => {
-    if (!editingId || isSearchProvider(provider)) return [];
+    if (!editingId || isNonLlmProvider(provider)) return [];
     const baseList =
       fetchedModels.length > 0
         ? [
@@ -1190,14 +1203,18 @@ export function ProvidersView({
                 ? "Provider List"
                 : section === "search"
                   ? "Web Search Providers"
-                  : "Provider Connected"}
+                  : section === "audio"
+                    ? "Audio Providers"
+                    : "Provider Connected"}
             </h2>
             <span className="px-2 py-0.5 text-[11px] font-mono font-medium rounded-md bg-elevated border border-hairline-strong text-ink-2 tabular-nums">
               {section === "list"
                 ? LLM_PROVIDER_PRESETS.length
                 : section === "search"
                   ? SEARCH_PROVIDER_PRESETS.length
-                  : llmConnections.length}
+                  : section === "audio"
+                    ? AUDIO_PROVIDER_PRESETS.length
+                    : llmConnections.length}
             </span>
           </div>
           <p className="mt-0.5 text-xs text-ink-muted">
@@ -1205,7 +1222,9 @@ export function ProvidersView({
               ? "Ready-made AI model providers — connect instantly using your API key only."
               : section === "search"
                 ? "Connect Tavily, Brave Search, or Exa for /v1/search & /v1/extract — kept separate from AI models & combos."
-                : "Manage active AI model connections, key pools, quotas, and circuit health."}
+                : section === "audio"
+                  ? "Connect ElevenLabs, Deepgram Aura, Cartesia Sonic, or Fish Audio for /v1/audio/speech & /v1/tts — kept separate from chat models."
+                  : "Manage active AI model connections, key pools, quotas, and circuit health."}
           </p>
         </div>
 
@@ -1250,7 +1269,7 @@ export function ProvidersView({
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-indigo-500 hover:bg-indigo-600 text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
-              <span>Custom Provider</span>
+              <span>{section === "audio" ? "Custom TTS" : "Custom Provider"}</span>
             </button>
           )}
         </div>
@@ -2404,6 +2423,248 @@ export function ProvidersView({
         </div>
       )}
 
+      {/* Section: Audio Providers (Dedicated Side Panel Tab) */}
+      {section === "audio" && (
+        <div className="space-y-8">
+          {/* Connected Audio / Voice Keys */}
+          <section className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Volume2 className="w-4 h-4 text-pink-400" />
+                <h3 className="font-display text-sm font-semibold text-ink">
+                  Connected Audio Providers
+                </h3>
+                <span className="px-2 py-0.5 text-[11px] font-mono rounded-md bg-elevated border border-hairline-strong text-ink-2 tabular-nums">
+                  {audioConnections.length}
+                </span>
+              </div>
+              <span className="text-xs text-ink-dim hidden sm:inline">
+                /v1/audio/speech &amp; /v1/tts · Excluded from AI chat combos
+              </span>
+            </div>
+
+            {audioConnections.length === 0 ? (
+              <div className="bg-surface border border-hairline rounded-xl px-5 py-4 space-y-2">
+                <div className="text-xs text-ink-muted">
+                  No dedicated audio provider connected yet. Connect ElevenLabs, Deepgram Aura, Cartesia Sonic, or Fish Audio below for neural TTS synthesis.
+                </div>
+                {ttsCapableLlmConnections.length > 0 && (
+                  <div className="text-xs text-emerald-400">
+                    Active LLM connections also usable for TTS:{" "}
+                    <span className="font-mono">
+                      {ttsCapableLlmConnections.map((c) => c.name).join(", ")}
+                    </span>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {audioConnections.map((conn) => {
+                    const matchedPreset = matchPresetForConnection(conn);
+                    const testInfo = testResults[conn.id];
+                    const circuitLabel = !conn.isActive
+                      ? "Disabled"
+                      : conn.circuitStatus === "open"
+                        ? `Open (${conn.failureCount} fails)`
+                        : conn.circuitStatus === "half_open"
+                          ? "Half-Open"
+                          : "Healthy";
+                    const circuitColor = !conn.isActive
+                      ? "text-ink-muted"
+                      : conn.circuitStatus === "open"
+                        ? "text-red-400"
+                        : conn.circuitStatus === "half_open"
+                          ? "text-amber-400"
+                          : "text-emerald-400";
+
+                    const audioVisual = getProviderVisual(conn.provider);
+                    return (
+                      <motion.div
+                        key={conn.id}
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        whileHover={{ y: -2 }}
+                        transition={{ duration: 0.22 }}
+                        className="relative overflow-hidden bg-surface border border-hairline hover:border-hairline-strong rounded-xl p-4 space-y-3 transition-colors"
+                      >
+                        <span
+                          className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+                          style={{
+                            background: `linear-gradient(90deg, ${audioVisual.color}, transparent 80%)`,
+                          }}
+                        />
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className="w-6 h-6 rounded-md border flex items-center justify-center font-mono text-[10px] font-bold shrink-0"
+                                style={{
+                                  color: audioVisual.color,
+                                  backgroundColor: audioVisual.softBg,
+                                  borderColor: audioVisual.border,
+                                }}
+                              >
+                                {audioVisual.short}
+                              </span>
+                              <span className="font-medium text-sm text-ink truncate">
+                                {conn.name}
+                              </span>
+                              {matchedPreset?.freeTier && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded border bg-emerald-500/10 border-emerald-500/30 text-emerald-300">
+                                  {matchedPreset.freeTier === "free-tier"
+                                    ? "Free Tier"
+                                    : "Free Tokens"}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 text-xs font-mono text-ink-muted truncate">
+                              <span style={{ color: audioVisual.color }}>
+                                {conn.provider}
+                              </span>
+                              {" · "}
+                              {conn.defaultModel ||
+                                matchedPreset?.defaultModel ||
+                                "Text-to-Speech"}
+                            </div>
+                          </div>
+                          <span className={`text-xs font-medium shrink-0 ${circuitColor}`}>
+                            {circuitLabel}
+                          </span>
+                        </div>
+
+                        <div className="bg-canvas border border-hairline rounded-lg px-3 py-2 text-[11px] font-mono text-ink-muted space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate">{conn.maskedKey}</span>
+                            {conn.poolKeyCount > 0 && (
+                              <span className="text-emerald-400 shrink-0">
+                                +{conn.poolKeyCount} pool
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-ink-muted tabular-nums">
+                            <span>{conn.usedRequestsToday.toLocaleString()} req today</span>
+                            <span>
+                              {conn.lastLatencyMs !== null
+                                ? `${conn.lastLatencyMs}ms`
+                                : "—"}
+                            </span>
+                          </div>
+                        </div>
+
+                        {conn.lastError && (
+                          <div className="text-xs text-red-400 truncate">
+                            {conn.lastError}
+                          </div>
+                        )}
+                        {testInfo && (
+                          <div
+                            className={`text-xs ${
+                              testInfo.ok ? "text-emerald-400" : "text-red-400"
+                            }`}
+                          >
+                            {testInfo.detail} ({testInfo.latencyMs}ms)
+                          </div>
+                        )}
+
+                        <div className="pt-2 border-t border-hairline flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => handleTest(conn.id)}
+                              disabled={testingId === conn.id}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-ink-2 hover:text-ink"
+                            >
+                              <Zap className="w-3.5 h-3.5 text-indigo-400" />
+                              <span>{testingId === conn.id ? "Testing..." : "Test"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(conn)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-ink-muted hover:text-ink"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>Edit</span>
+                            </button>
+                            {conn.circuitStatus !== "healthy" && (
+                              <button
+                                type="button"
+                                onClick={() => handleResetCircuit(conn.id)}
+                                className="text-xs font-medium text-amber-300 hover:text-amber-200"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => handleToggle(conn)}
+                              className="text-xs text-ink-muted hover:text-ink"
+                            >
+                              {conn.isActive ? "Disable" : "Enable"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (confirmDeleteId === conn.id) {
+                                  setConfirmDeleteId(null);
+                                  handleDelete(conn.id);
+                                } else {
+                                  setConfirmDeleteId(conn.id);
+                                }
+                              }}
+                              className={`text-xs font-medium ${
+                                confirmDeleteId === conn.id
+                                  ? "text-red-300 underline underline-offset-2"
+                                  : "text-red-400 hover:text-red-300"
+                              }`}
+                            >
+                              {confirmDeleteId === conn.id ? "Confirm?" : "Delete"}
+                            </button>
+                          </div>
+                        </div>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+                {ttsCapableLlmConnections.length > 0 && (
+                  <div className="bg-surface border border-hairline rounded-lg px-4 py-2.5 text-xs text-ink-muted">
+                    Also available automatically for{" "}
+                    <span className="font-mono text-ink-2">/v1/audio/speech</span>:{" "}
+                    <span className="font-mono text-emerald-400">
+                      {ttsCapableLlmConnections.map((c) => c.name).join(", ")}
+                    </span>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+
+          {/* Available Audio & TTS Providers */}
+          <section className="pt-6 border-t border-hairline space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-ink">
+                  Available Audio / Voice Providers
+                </h3>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  Connect any neural voice engine below to enable TTS routing on POST /v1/audio/speech and POST /v1/tts.
+                </p>
+              </div>
+              <span className="px-2 py-0.5 text-[11px] font-mono rounded-md bg-elevated border border-hairline-strong text-ink-2 tabular-nums">
+                {AUDIO_PROVIDER_PRESETS.length}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {AUDIO_PROVIDER_PRESETS.map(renderPresetCard)}
+            </div>
+          </section>
+        </div>
+      )}
+
       {/* Add / Quick Connect / Edit Provider Modal */}
       <AnimatePresence>
         {showAdd && (
@@ -2469,12 +2730,16 @@ export function ProvidersView({
                     <span className="text-ink-muted">
                       {isSearchProvider(quickPreset.id)
                         ? "Capability"
-                        : "Default Model"}
+                        : isAudioProvider(quickPreset.id)
+                          ? "Voice Model"
+                          : "Default Model"}
                     </span>
                     <span className="font-mono text-indigo-400 truncate">
                       {isSearchProvider(quickPreset.id)
                         ? "Web Search & Extract (No AI Combos)"
-                        : defaultModel || quickPreset.defaultModel}
+                        : isAudioProvider(quickPreset.id)
+                          ? `TTS · ${defaultModel || quickPreset.defaultModel}`
+                          : defaultModel || quickPreset.defaultModel}
                     </span>
                   </div>
                 </div>
@@ -2497,7 +2762,16 @@ export function ProvidersView({
                       className="w-full bg-canvas border border-hairline rounded-lg px-3 py-2 text-sm text-ink disabled:opacity-60 focus:outline-none focus:border-indigo-500"
                     >
                       <optgroup label="AI Model Providers">
-                        {PROVIDER_CATALOG.filter((p) => p.kind !== "search").map(
+                        {PROVIDER_CATALOG.filter(
+                          (p) => p.kind !== "search" && p.kind !== "audio"
+                        ).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Web Search Providers (Search Tab Only)">
+                        {PROVIDER_CATALOG.filter((p) => p.kind === "search").map(
                           (p) => (
                             <option key={p.id} value={p.id}>
                               {p.label}
@@ -2505,8 +2779,8 @@ export function ProvidersView({
                           )
                         )}
                       </optgroup>
-                      <optgroup label="Web Search Providers (Search Tab Only)">
-                        {PROVIDER_CATALOG.filter((p) => p.kind === "search").map(
+                      <optgroup label="Audio / Voice Providers (TTS Only)">
+                        {PROVIDER_CATALOG.filter((p) => p.kind === "audio").map(
                           (p) => (
                             <option key={p.id} value={p.id}>
                               {p.label}
@@ -2643,16 +2917,18 @@ export function ProvidersView({
                           <span>{fetchingModels ? "Fetching..." : "Fetch"}</span>
                         </button>
                       </div>
-                      <div className="mt-2.5 px-1 space-y-1">
-                        <ToggleSwitch
-                          checked={freeOnly}
-                          onChange={handleToggleFreeOnly}
-                          label="Import free models only"
-                        />
-                        <p className="text-[11px] text-ink-dim">
-                          Imports only model IDs ending in <span className="font-mono">free</span> (e.g. <span className="font-mono">:free</span>, <span className="font-mono">-free</span>).
-                        </p>
-                      </div>
+                      {!isAudioProvider(provider) && (
+                        <div className="mt-2.5 px-1 space-y-1">
+                          <ToggleSwitch
+                            checked={freeOnly}
+                            onChange={handleToggleFreeOnly}
+                            label="Import free models only"
+                          />
+                          <p className="text-[11px] text-ink-dim">
+                            Imports only model IDs ending in <span className="font-mono">free</span> (e.g. <span className="font-mono">:free</span>, <span className="font-mono">-free</span>).
+                          </p>
+                        </div>
+                      )}
                       <datalist id="provider-model-suggestions">
                         {Array.from(
                           new Set([

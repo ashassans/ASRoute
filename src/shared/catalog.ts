@@ -14,6 +14,10 @@ export type ProviderId =
   | "tavily"
   | "brave-search"
   | "exa"
+  | "elevenlabs"
+  | "deepgram"
+  | "cartesia"
+  | "fish-audio"
   | "custom";
 
 export type RoutingStrategy =
@@ -52,7 +56,7 @@ export interface ProviderSpec {
   label: string;
   defaultBaseUrl: string;
   supportsServerKey: boolean;
-  kind?: "llm" | "search";
+  kind?: "llm" | "search" | "audio";
   models: ModelSpec[];
 }
 
@@ -669,6 +673,122 @@ export const PROVIDER_CATALOG: ProviderSpec[] = [
     ],
   },
   {
+    id: "elevenlabs",
+    label: "ElevenLabs",
+    defaultBaseUrl: "https://api.elevenlabs.io/v1",
+    supportsServerKey: false,
+    kind: "audio",
+    models: [
+      {
+        id: "eleven_flash_v2_5",
+        label: "ElevenLabs Flash v2.5",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "lite",
+      },
+      {
+        id: "eleven_multilingual_v2",
+        label: "ElevenLabs Multilingual v2",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "balanced",
+      },
+      {
+        id: "eleven_turbo_v2_5",
+        label: "ElevenLabs Turbo v2.5",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "balanced",
+      },
+    ],
+  },
+  {
+    id: "deepgram",
+    label: "Deepgram Aura",
+    defaultBaseUrl: "https://api.deepgram.com/v1",
+    supportsServerKey: false,
+    kind: "audio",
+    models: [
+      {
+        id: "aura-2-thalia-en",
+        label: "Deepgram Aura-2 Thalia (EN)",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "balanced",
+      },
+      {
+        id: "aura-asteria-en",
+        label: "Deepgram Aura Asteria (EN)",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "lite",
+      },
+      {
+        id: "aura-orion-en",
+        label: "Deepgram Aura Orion (EN)",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "lite",
+      },
+    ],
+  },
+  {
+    id: "cartesia",
+    label: "Cartesia Sonic",
+    defaultBaseUrl: "https://api.cartesia.ai",
+    supportsServerKey: false,
+    kind: "audio",
+    models: [
+      {
+        id: "sonic-2",
+        label: "Cartesia Sonic 2",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "balanced",
+      },
+      {
+        id: "sonic-turbo",
+        label: "Cartesia Sonic Turbo",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "lite",
+      },
+    ],
+  },
+  {
+    id: "fish-audio",
+    label: "Fish Audio",
+    defaultBaseUrl: "https://api.fish.audio",
+    supportsServerKey: false,
+    kind: "audio",
+    models: [
+      {
+        id: "speech-1.6",
+        label: "Fish Speech 1.6",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "balanced",
+      },
+      {
+        id: "speech-1.5",
+        label: "Fish Speech 1.5",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "lite",
+      },
+    ],
+  },
+  {
     id: "custom",
     label: "Custom OpenAI-Compatible",
     defaultBaseUrl: "https://api.example.com/v1",
@@ -692,12 +812,17 @@ export type ProviderPresetCategory =
   | "cloud"
   | "regional"
   | "aggregators"
-  | "search";
+  | "search"
+  | "audio";
 
 export type ProviderFreeTier = "free-tier" | "free-credits";
 
 export const PROVIDER_PRESET_CATEGORIES: Array<{
-  id: "all" | "connected" | "free" | Exclude<ProviderPresetCategory, "search">;
+  id:
+    | "all"
+    | "connected"
+    | "free"
+    | Exclude<ProviderPresetCategory, "search" | "audio">;
   label: string;
 }> = [
   { id: "all", label: "All" },
@@ -1641,13 +1766,70 @@ export const READY_MADE_PROVIDER_PRESETS: ReadyMadeProviderPreset[] = [
     freeTier: "free-credits",
     freeTierNote: "Free welcome API credits",
   },
+  {
+    key: "elevenlabs",
+    id: "elevenlabs",
+    category: "audio",
+    label: "ElevenLabs",
+    tagline: "Ultra-realistic multilingual neural voices & Flash v2.5 TTS",
+    defaultBaseUrl: "https://api.elevenlabs.io/v1",
+    defaultModel: "eleven_flash_v2_5",
+    badge: "EL",
+    keyPlaceholder: "sk_...",
+    freeTier: "free-tier",
+    freeTierNote: "10,000 free characters/month",
+  },
+  {
+    key: "deepgram",
+    id: "deepgram",
+    category: "audio",
+    label: "Deepgram Aura",
+    tagline: "Sub-200ms conversational Aura-2 voices for real-time agents",
+    defaultBaseUrl: "https://api.deepgram.com/v1",
+    defaultModel: "aura-2-thalia-en",
+    badge: "DG",
+    keyPlaceholder: "dg_...",
+    freeTier: "free-credits",
+    freeTierNote: "$200 free welcome credit",
+  },
+  {
+    key: "cartesia",
+    id: "cartesia",
+    category: "audio",
+    label: "Cartesia Sonic",
+    tagline: "Low-latency Sonic-2 streaming voice synthesis",
+    defaultBaseUrl: "https://api.cartesia.ai",
+    defaultModel: "sonic-2",
+    badge: "CT",
+    keyPlaceholder: "sk_car_...",
+    freeTier: "free-credits",
+    freeTierNote: "Free starter voice credits",
+  },
+  {
+    key: "fish-audio",
+    id: "fish-audio",
+    category: "audio",
+    label: "Fish Audio",
+    tagline: "Expressive multi-language Speech-1.6 & voice cloning",
+    defaultBaseUrl: "https://api.fish.audio",
+    defaultModel: "speech-1.6",
+    badge: "FA",
+    keyPlaceholder: "fa_...",
+    freeTier: "free-credits",
+    freeTierNote: "Free starter voice synthesis quota",
+  },
 ];
 
 export const LLM_PROVIDER_PRESETS: ReadyMadeProviderPreset[] =
-  READY_MADE_PROVIDER_PRESETS.filter((p) => p.category !== "search");
+  READY_MADE_PROVIDER_PRESETS.filter(
+    (p) => p.category !== "search" && p.category !== "audio"
+  );
 
 export const SEARCH_PROVIDER_PRESETS: ReadyMadeProviderPreset[] =
   READY_MADE_PROVIDER_PRESETS.filter((p) => p.category === "search");
+
+export const AUDIO_PROVIDER_PRESETS: ReadyMadeProviderPreset[] =
+  READY_MADE_PROVIDER_PRESETS.filter((p) => p.category === "audio");
 
 export type ComboPresetId =
   | "smart-auto"
@@ -1796,6 +1978,15 @@ export function getProviderSpec(providerId: string): ProviderSpec {
 
 export function isSearchProvider(providerId: string): boolean {
   return getProviderSpec(providerId).kind === "search";
+}
+
+export function isAudioProvider(providerId: string): boolean {
+  return getProviderSpec(providerId).kind === "audio";
+}
+
+export function isNonLlmProvider(providerId: string): boolean {
+  const kind = getProviderSpec(providerId).kind;
+  return kind === "search" || kind === "audio";
 }
 
 export function getModelSpec(providerId: string, modelId: string): ModelSpec | undefined {

@@ -11,6 +11,8 @@ import {
   getConnectionPrefix,
   getProviderSpec,
   isModelKnownFree,
+  isAudioProvider,
+  isNonLlmProvider,
   isSearchProvider,
   PROVIDER_CATALOG,
 } from "../../shared/catalog.ts";
@@ -27,6 +29,7 @@ import {
   resolveRoutingTarget,
 } from "../routerEngine.ts";
 import { executeGatewayExtract, executeGatewaySearch } from "../searchEngine.ts";
+import { executeGatewaySpeech, type TtsAudioFormat } from "../ttsEngine.ts";
 import { validateOutboundUrlWithDns } from "../urlSafety.ts";
 import {
   decryptConnectionAllKeys,
@@ -175,7 +178,7 @@ gatewayRouter.get("/models", async (req: Request, res: Response) => {
       owned_by: string;
     }> = [];
 
-    const hasActiveLlm = userConns.some((c) => !isSearchProvider(c.provider));
+    const hasActiveLlm = userConns.some((c) => !isNonLlmProvider(c.provider));
     const allowedNormalized = (keyRow.allowedCombo || "*")
       .trim()
       .replace(/^(as-router-combo|as-router|combo)\//i, "")
@@ -220,6 +223,7 @@ gatewayRouter.get("/models", async (req: Request, res: Response) => {
 
     for (const conn of userConns) {
       if (isSearchProvider(conn.provider)) continue;
+      if (isAudioProvider(conn.provider)) continue;
       const prefix = getConnectionPrefix(conn);
       const connModels = Array.from(
         new Set([
@@ -243,7 +247,7 @@ gatewayRouter.get("/models", async (req: Request, res: Response) => {
     }
 
     for (const p of PROVIDER_CATALOG) {
-      if (p.kind === "search") continue;
+      if (p.kind === "search" || p.kind === "audio") continue;
       for (const m of p.models) {
         if (keyRow.freeOnly && !isModelKnownFree(p.id, m.id)) continue;
         const modelKey = `${p.id}/${m.id}`;
@@ -1861,7 +1865,7 @@ gatewayRouter.post("/embeddings", async (req: Request, res: Response) => {
         )
       );
 
-    const llmConns = userConns.filter((c) => !isSearchProvider(c.provider));
+    const llmConns = userConns.filter((c) => !isNonLlmProvider(c.provider));
     const conn =
       llmConns.find(
         (c) =>
@@ -2117,4 +2121,165 @@ gatewayRouter.post("/extract", async (req: Request, res: Response) => {
     });
   }
 });
+
+const ALLOWED_TTS_FORMATS = new Set<TtsAudioFormat>([
+  "mp3",
+  "opus",
+  "aac",
+  "flac",
+  "wav",
+  "pcm",
+]);
+
+async function handleAudioSpeech(req: Request, res: Response) {
+  try {
+    const keyRow = await authenticateGatewayKey(req);
+    const body = (req.body || {}) as {
+      model?: unknown;
+      input?: unknown;
+      text?: unknown;
+      voice?: unknown;
+      response_format?: unknown;
+      format?: unknown;
+      speed?: unknown;
+      instructions?: unknown;
+      style?: unknown;
+    };
+
+    const rawInput =
+      typeof body.input === "string"
+        ? body.input
+        : typeof body.text === "string"
+          ? body.text
+          : "";
+    const trimmedInput = rawInput.trim();
+    if (!trimmedInput) {
+      return res.status(400).json({
+        error: {
+          message: "Request must include a non-empty 'input' string.",
+          type: "invalid_request_error",
+        },
+      });
+    }
+    if (trimmedInput.length > 16000) {
+      return res.status(400).json({
+        error: {
+          message: "TTS 'input' exceeds the 16,000 character limit.",
+          type: "invalid_request_error",
+        },
+      });
+    }
+
+    const requestedModel =
+      typeof body.model === "string" && body.model.trim()
+        ? body.model.trim()
+        : "auto";
+
+    if (
+      !(await isModelAllowedForKey(
+        keyRow.allowedCombo,
+        keyRow.userId,
+        requestedModel
+      ))
+    ) {
+      return res.status(403).json({
+        error: {
+          message: `This API key is scoped exclusively to combo "${keyRow.allowedCombo}".`,
+          type: "permission_error",
+        },
+      });
+    }
+
+    const rawFormat =
+      typeof body.response_format === "string"
+        ? body.response_format.trim().toLowerCase()
+        : typeof body.format === "string"
+          ? body.format.trim().toLowerCase()
+          : undefined;
+    if (rawFormat && !ALLOWED_TTS_FORMATS.has(rawFormat as TtsAudioFormat)) {
+      return res.status(400).json({
+        error: {
+          message: `Unsupported response_format "${rawFormat}". Expected one of: mp3, opus, aac, flac, wav, pcm.`,
+          type: "invalid_request_error",
+        },
+      });
+    }
+
+    let speed: number | undefined;
+    if (body.speed !== undefined) {
+      const parsedSpeed = Number(body.speed);
+      if (!Number.isFinite(parsedSpeed) || parsedSpeed < 0.25 || parsedSpeed > 4.0) {
+        return res.status(400).json({
+          error: {
+            message: "TTS 'speed' must be a number between 0.25 and 4.0.",
+            type: "invalid_request_error",
+          },
+        });
+      }
+      speed = parsedSpeed;
+    }
+
+    const rawInstructions =
+      typeof body.instructions === "string"
+        ? body.instructions.trim()
+        : typeof body.style === "string"
+          ? body.style.trim()
+          : undefined;
+
+    const abortController = new AbortController();
+    req.on("close", () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+
+    const result = await executeGatewaySpeech({
+      userId: keyRow.userId,
+      apiKeyId: keyRow.id,
+      apiKeyPrefix: keyRow.keyPrefix,
+      freeOnly: Boolean(keyRow.freeOnly),
+      signal: abortController.signal,
+      request: {
+        model: requestedModel,
+        input: trimmedInput,
+        voice: typeof body.voice === "string" ? body.voice.trim() : undefined,
+        response_format: rawFormat as TtsAudioFormat | undefined,
+        speed,
+        instructions: rawInstructions
+          ? rawInstructions.slice(0, 1000)
+          : undefined,
+      },
+    });
+
+    res.setHeader("Content-Type", result.contentType);
+    res.setHeader("Content-Length", String(result.audioBuffer.length));
+    res.setHeader("X-ASRouter-Provider", result.resolvedProvider);
+    res.setHeader("X-ASRouter-Model", result.resolvedModel);
+    res.setHeader("X-ASRouter-Voice", result.voiceUsed);
+    res.setHeader("X-ASRouter-Audio-Format", result.format);
+    res.setHeader("X-ASRouter-Latency-Ms", String(result.latencyMs));
+    return res.status(200).send(result.audioBuffer);
+  } catch (err: unknown) {
+    const status = err instanceof UpstreamHttpError ? err.statusCode : 500;
+    const message =
+      err instanceof Error ? err.message : "TTS speech synthesis failure";
+    return res.status(status).json({
+      error: {
+        message,
+        type:
+          status === 401
+            ? "auth_error"
+            : status === 403
+              ? "permission_error"
+              : status === 429
+                ? "rate_limit_error"
+                : status === 400 || status === 404
+                  ? "invalid_request_error"
+                  : "gateway_error",
+      },
+    });
+  }
+}
+
+gatewayRouter.post("/audio/speech", handleAudioSpeech);
+gatewayRouter.post("/tts", handleAudioSpeech);
+
 

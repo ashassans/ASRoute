@@ -12,10 +12,13 @@ import {
   user,
 } from "../../db/schema.ts";
 import {
+  AUDIO_PROVIDER_PRESETS,
   getConnectionPrefix,
   getProviderSpec,
   hasFreeModelSuffix,
+  isAudioProvider,
   isModelKnownFree,
+  isNonLlmProvider,
   isSearchProvider,
   LLM_PROVIDER_PRESETS,
   READY_MADE_PROVIDER_PRESETS,
@@ -59,6 +62,7 @@ import {
   parseDuckDuckGoHtml,
 } from "../searchEngine.ts";
 import { isBlockedHost, validateOutboundUrl } from "../urlSafety.ts";
+import { resolveGeminiTtsVoice, wrapPcm16LeAsWav } from "../ttsEngine.ts";
 import { serializeEncryptedKeyPool } from "../utils/connections.ts";
 
 after(async () => {
@@ -1096,13 +1100,28 @@ test("extractReadableContentFromHtml strips scripts/styles, converts to Markdown
   assert.ok(!focused.content.includes("unrelated baseline metrics"));
 });
 
-test("LLM and Search presets are disjoint and search providers are blocked from AI combos and LLM routing", async () => {
+test("LLM, Search, and Audio presets are disjoint and search/audio providers are blocked from AI combos and LLM routing", async () => {
   assert.equal(
-    LLM_PROVIDER_PRESETS.length + SEARCH_PROVIDER_PRESETS.length,
+    LLM_PROVIDER_PRESETS.length +
+      SEARCH_PROVIDER_PRESETS.length +
+      AUDIO_PROVIDER_PRESETS.length,
     READY_MADE_PROVIDER_PRESETS.length
   );
-  assert.ok(LLM_PROVIDER_PRESETS.every((p) => p.category !== "search"));
+  assert.ok(
+    LLM_PROVIDER_PRESETS.every(
+      (p) => p.category !== "search" && p.category !== "audio"
+    )
+  );
   assert.ok(SEARCH_PROVIDER_PRESETS.every((p) => p.category === "search"));
+  assert.ok(AUDIO_PROVIDER_PRESETS.every((p) => p.category === "audio"));
+  assert.equal(isAudioProvider("elevenlabs"), true);
+  assert.equal(isAudioProvider("deepgram"), true);
+  assert.equal(isAudioProvider("cartesia"), true);
+  assert.equal(isAudioProvider("fish-audio"), true);
+  assert.equal(isAudioProvider("openai"), false);
+  assert.equal(isNonLlmProvider("elevenlabs"), true);
+  assert.equal(isNonLlmProvider("tavily"), true);
+  assert.equal(isNonLlmProvider("openai"), false);
 
   await ensureSchema();
   const uid = "user_search_combo_block";
@@ -1663,4 +1682,276 @@ test("POST /v1/responses translates Responses API payloads and supports JSON and
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test("POST /v1/audio/speech and /v1/tts validate input, map voices, and return synthesized audio", async () => {
+  assert.equal(resolveGeminiTtsVoice("alloy"), "Kore");
+  assert.equal(resolveGeminiTtsVoice("nova"), "Zephyr");
+  assert.equal(resolveGeminiTtsVoice("puck"), "Puck");
+  assert.equal(resolveGeminiTtsVoice("unknown-voice"), "Kore");
+
+  const wav = wrapPcm16LeAsWav(Buffer.from([1, 2, 3, 4]), 24000, 1);
+  assert.equal(wav.subarray(0, 4).toString("ascii"), "RIFF");
+  assert.equal(wav.subarray(8, 12).toString("ascii"), "WAVE");
+  assert.equal(wav.length, 48);
+
+  await ensureSchema();
+  const uid = "usr_tts_test";
+  await db.delete(providerConnections).where(eq(providerConnections.userId, uid));
+  await db.delete(gatewayApiKeys).where(eq(gatewayApiKeys.userId, uid));
+  await db.delete(user).where(eq(user.id, uid));
+
+  await db.insert(user).values({
+    id: uid,
+    name: "TTS Tester",
+    email: "tts-test@example.com",
+    emailVerified: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+
+  await db.insert(providerConnections).values({
+    id: "conn_tts_openai",
+    userId: uid,
+    provider: "openai",
+    name: "OpenAI TTS Test",
+    encryptedApiKey: encryptSecret("sk-tts-test-key"),
+    defaultModel: "gpt-4o-mini-tts",
+    availableModels: JSON.stringify(["gpt-4o-mini-tts", "tts-1"]),
+    isActive: true,
+    createdAt: new Date(),
+  });
+
+  const { rawKey, keyHash, keyPrefix } = generateGatewayApiKey();
+  await db.insert(gatewayApiKeys).values({
+    id: "gkey_tts_test",
+    userId: uid,
+    name: "Voice Key",
+    keyPrefix,
+    keyHash,
+    allowedCombo: "*",
+    isActive: true,
+    createdAt: new Date(),
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use("/v1", gatewayRouter);
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const fakeMp3Bytes = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x01, 0x02]);
+  const originalFetch = globalThis.fetch;
+  const capturedBodies: Array<Record<string, unknown>> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const targetUrl = typeof input === "string" ? input : input.toString();
+    if (targetUrl.startsWith(baseUrl)) {
+      return originalFetch(input, init);
+    }
+    capturedBodies.push(
+      JSON.parse(String(init?.body || "{}")) as Record<string, unknown>
+    );
+    return new Response(fakeMp3Bytes, {
+      status: 200,
+      headers: { "Content-Type": "audio/mpeg" },
+    });
+  }) as typeof fetch;
+
+  try {
+    // 1) Reject empty input
+    const badRes = await originalFetch(`${baseUrl}/v1/audio/speech`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${rawKey}`,
+      },
+      body: JSON.stringify({ model: "auto", input: "   " }),
+    });
+    assert.equal(badRes.status, 400);
+
+    // 2) Reject invalid response_format
+    const badFmtRes = await originalFetch(`${baseUrl}/v1/audio/speech`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${rawKey}`,
+      },
+      body: JSON.stringify({
+        model: "auto",
+        input: "Hello voice",
+        response_format: "ogg_invalid",
+      }),
+    });
+    assert.equal(badFmtRes.status, 400);
+
+    // 3) Valid OpenAI-compatible TTS via /v1/audio/speech
+    const okRes = await originalFetch(`${baseUrl}/v1/audio/speech`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${rawKey}`,
+      },
+      body: JSON.stringify({
+        model: "auto",
+        voice: "nova",
+        input: "Welcome to AS ROUTER voice.",
+        response_format: "mp3",
+        speed: 1.1,
+      }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get("content-type"), "audio/mpeg");
+    assert.equal(okRes.headers.get("x-asrouter-provider"), "openai");
+    assert.equal(okRes.headers.get("x-asrouter-model"), "gpt-4o-mini-tts");
+    const audioBuf = Buffer.from(await okRes.arrayBuffer());
+    assert.deepEqual(audioBuf, fakeMp3Bytes);
+    assert.equal(capturedBodies[0]?.voice, "nova");
+    assert.equal(capturedBodies[0]?.speed, 1.1);
+
+    // 4) Alias /v1/tts works identically
+    const aliasRes = await originalFetch(`${baseUrl}/v1/tts`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${rawKey}`,
+      },
+      body: JSON.stringify({
+        input: "Testing alias endpoint.",
+      }),
+    });
+    assert.equal(aliasRes.status, 200);
+    assert.equal(aliasRes.headers.get("content-type"), "audio/mpeg");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("dedicated audio providers are isolated from LLM chat routing and routed cleanly on /v1/audio/speech", async () => {
+  const audioAndLlm = [
+    makeConn({
+      id: "c_el",
+      provider: "elevenlabs",
+      name: "ElevenLabs",
+      defaultModel: "eleven_flash_v2_5",
+      availableModels: JSON.stringify(["eleven_flash_v2_5"]),
+    }),
+    makeConn({
+      id: "c_openai",
+      provider: "openai",
+      name: "OpenAI",
+      defaultModel: "gpt-4.1-mini",
+      availableModels: JSON.stringify(["gpt-4.1-mini"]),
+    }),
+  ];
+  const comboTiersBuilt = buildReadyMadeComboTiers("smart-auto", audioAndLlm);
+  assert.equal(comboTiersBuilt.length, 1);
+  assert.equal(comboTiersBuilt[0]?.connectionId, "c_openai");
+
+  await ensureSchema();
+  const uid = "usr_audio_eleven_test";
+  await db.delete(providerConnections).where(eq(providerConnections.userId, uid));
+  await db.delete(gatewayApiKeys).where(eq(gatewayApiKeys.userId, uid));
+  await db.delete(user).where(eq(user.id, uid));
+
+  await db.insert(user).values({
+    id: uid,
+    name: "ElevenLabs Tester",
+    email: "eleven-test@example.com",
+    emailVerified: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+
+  await db.insert(providerConnections).values({
+    id: "conn_eleven_only",
+    userId: uid,
+    provider: "elevenlabs",
+    name: "ElevenLabs Primary",
+    encryptedApiKey: encryptSecret("sk_el_test_secret"),
+    defaultModel: "eleven_flash_v2_5",
+    availableModels: JSON.stringify(["eleven_flash_v2_5"]),
+    isActive: true,
+    createdAt: new Date(),
+  });
+
+  const { rawKey, keyHash, keyPrefix } = generateGatewayApiKey();
+  await db.insert(gatewayApiKeys).values({
+    id: "gkey_eleven_test",
+    userId: uid,
+    name: "ElevenLabs Voice Key",
+    keyPrefix,
+    keyHash,
+    allowedCombo: "*",
+    isActive: true,
+    createdAt: new Date(),
+  });
+
+  const chatTarget = await resolveRoutingTarget(uid, "auto");
+  assert.equal(chatTarget?.tiers.length ?? 0, 0);
+
+  const app = express();
+  app.use(express.json());
+  app.use("/v1", gatewayRouter);
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const fakeMp3 = Buffer.from([0x49, 0x44, 0x33, 0x04, 0x01]);
+  const originalFetch = globalThis.fetch;
+  const seenRequests: Array<{ url: string; xiKey: string | null; body: Record<string, unknown> }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const targetUrl = typeof input === "string" ? input : input.toString();
+    if (targetUrl.startsWith(baseUrl)) {
+      return originalFetch(input, init);
+    }
+    const headers = new Headers(init?.headers);
+    seenRequests.push({
+      url: targetUrl,
+      xiKey: headers.get("xi-api-key"),
+      body: JSON.parse(String(init?.body || "{}")) as Record<string, unknown>,
+    });
+    return new Response(fakeMp3, {
+      status: 200,
+      headers: { "Content-Type": "audio/mpeg" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const res = await originalFetch(`${baseUrl}/v1/audio/speech`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${rawKey}`,
+      },
+      body: JSON.stringify({
+        model: "auto",
+        voice: "alloy",
+        input: "Hello from ElevenLabs!",
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "audio/mpeg");
+    assert.equal(res.headers.get("x-asrouter-provider"), "elevenlabs");
+    assert.equal(res.headers.get("x-asrouter-model"), "eleven_flash_v2_5");
+    assert.equal(seenRequests.length, 1);
+    assert.ok(seenRequests[0]?.url.includes("/text-to-speech/"));
+    assert.equal(seenRequests[0]?.xiKey, "sk_el_test_secret");
+    assert.equal(seenRequests[0]?.body.model_id, "eleven_flash_v2_5");
+    assert.equal(seenRequests[0]?.body.text, "Hello from ElevenLabs!");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+
 

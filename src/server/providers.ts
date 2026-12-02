@@ -10,6 +10,7 @@ import {
   estimateModelCostUsd,
   getProviderSpec,
   hasFreeModelSuffix,
+  isAudioProvider,
   isModelKnownFree,
   isSearchProvider,
 } from "../shared/catalog.ts";
@@ -389,6 +390,14 @@ export async function invokeUpstreamCompletion(params: {
 
   if (signal?.aborted) {
     throw new UpstreamHttpError("Request aborted by client.", 499, false);
+  }
+
+  if (isSearchProvider(provider) || isAudioProvider(provider)) {
+    throw new UpstreamHttpError(
+      `Provider "${provider}" is dedicated to ${isAudioProvider(provider) ? "audio/TTS" : "web search"} and does not support chat completions.`,
+      400,
+      false
+    );
   }
 
   if (provider === "gemini") {
@@ -1809,6 +1818,131 @@ export async function testProviderConnection(params: {
       };
     }
 
+    if (provider === "elevenlabs") {
+      const cleanBase = (
+        await validateOutboundUrlWithDns(
+          (baseUrl || "https://api.elevenlabs.io/v1").replace(/\/+$/, ""),
+          "provider base URL"
+        )
+      )
+        .toString()
+        .replace(/\/+$/, "");
+      const res = await fetch(`${cleanBase}/models`, {
+        method: "GET",
+        headers: {
+          "xi-api-key": apiKey,
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          detail: `HTTP ${res.status}: ${body.slice(0, 120)}`,
+        };
+      }
+      return {
+        ok: true,
+        latencyMs: Date.now() - start,
+        detail: "ElevenLabs Voice API authenticated and responsive.",
+      };
+    }
+
+    if (provider === "deepgram") {
+      const cleanBase = (
+        await validateOutboundUrlWithDns(
+          (baseUrl || "https://api.deepgram.com/v1").replace(/\/+$/, ""),
+          "provider base URL"
+        )
+      )
+        .toString()
+        .replace(/\/+$/, "");
+      const res = await fetch(`${cleanBase}/projects`, {
+        method: "GET",
+        headers: {
+          Authorization: `Token ${apiKey}`,
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          detail: `HTTP ${res.status}: ${body.slice(0, 120)}`,
+        };
+      }
+      return {
+        ok: true,
+        latencyMs: Date.now() - start,
+        detail: "Deepgram Aura API authenticated and responsive.",
+      };
+    }
+
+    if (provider === "cartesia") {
+      const cleanBase = (
+        await validateOutboundUrlWithDns(
+          (baseUrl || "https://api.cartesia.ai").replace(/\/+$/, ""),
+          "provider base URL"
+        )
+      )
+        .toString()
+        .replace(/\/+$/, "");
+      const res = await fetch(`${cleanBase}/voices`, {
+        method: "GET",
+        headers: {
+          "X-API-Key": apiKey,
+          "Cartesia-Version": "2024-06-10",
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          detail: `HTTP ${res.status}: ${body.slice(0, 120)}`,
+        };
+      }
+      return {
+        ok: true,
+        latencyMs: Date.now() - start,
+        detail: "Cartesia Sonic API authenticated and responsive.",
+      };
+    }
+
+    if (provider === "fish-audio") {
+      const cleanBase = (
+        await validateOutboundUrlWithDns(
+          (baseUrl || "https://api.fish.audio").replace(/\/+$/, ""),
+          "provider base URL"
+        )
+      )
+        .toString()
+        .replace(/\/+$/, "");
+      const res = await fetch(`${cleanBase}/model?page_size=1`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          detail: `HTTP ${res.status}: ${body.slice(0, 120)}`,
+        };
+      }
+      return {
+        ok: true,
+        latencyMs: Date.now() - start,
+        detail: "Fish Audio API authenticated and responsive.",
+      };
+    }
+
     const spec = getProviderSpec(provider);
     const resolvedBase = validateOutboundUrl(
       (baseUrl || spec.defaultBaseUrl).replace(/\/+$/, ""),
@@ -1865,6 +1999,45 @@ export async function fetchProviderModels(params: {
   }
 
   if (isSearchProvider(provider)) {
+    return spec.models.map((m) => m.id);
+  }
+
+  if (provider === "elevenlabs") {
+    const cleanBase = (
+      await validateOutboundUrlWithDns(
+        (baseUrl || spec.defaultBaseUrl).trim().replace(/\/+$/, ""),
+        "provider base URL"
+      )
+    )
+      .toString()
+      .replace(/\/+$/, "");
+    const res = await fetch(`${cleanBase}/models`, {
+      method: "GET",
+      headers: {
+        "xi-api-key": apiKey,
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`ElevenLabs HTTP ${res.status}: ${errText.slice(0, 140)}`);
+    }
+    const json = (await res.json()) as Array<{
+      model_id?: string;
+      can_do_text_to_speech?: boolean;
+    }>;
+    const list = (Array.isArray(json) ? json : [])
+      .filter(
+        (m) =>
+          Boolean(m.model_id?.trim()) &&
+          (m.can_do_text_to_speech === undefined || m.can_do_text_to_speech)
+      )
+      .map((m) => (m.model_id || "").trim())
+      .filter((id) => !freeOnly || isUpstreamModelFree(id));
+    return list.length > 0 ? Array.from(new Set(list)).sort() : spec.models.map((m) => m.id);
+  }
+
+  if (isAudioProvider(provider)) {
     return spec.models.map((m) => m.id);
   }
 

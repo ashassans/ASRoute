@@ -17,7 +17,7 @@ import {
 import {
   getConnectionPrefix,
   getProviderSpec,
-  isSearchProvider,
+  isNonLlmProvider,
   type ModelCapability,
 } from "../shared/catalog.ts";
 import { getComboAccent, getProviderVisual } from "../lib/providerVisuals.ts";
@@ -127,7 +127,7 @@ export function ModelsView({
     const seen = new Set<string>();
 
     const activeLlmConns = connections.filter(
-      (c) => c.isActive && !isSearchProvider(c.provider)
+      (c) => c.isActive && !isNonLlmProvider(c.provider)
     );
     const activeComboNames = new Set(
       combos.filter((c) => c.isActive).map((c) => c.name.trim().toLowerCase())
@@ -183,7 +183,7 @@ export function ModelsView({
     }
 
     for (const conn of connections) {
-      if (!conn.isActive || isSearchProvider(conn.provider)) continue;
+      if (!conn.isActive || isNonLlmProvider(conn.provider)) continue;
       const spec = getProviderSpec(conn.provider);
       const prefix = getConnectionPrefix(conn);
       const providerName =

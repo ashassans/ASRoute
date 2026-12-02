@@ -15,6 +15,7 @@ import {
   getModelUnitCost,
   getProviderSpec,
   isModelKnownFree,
+  isNonLlmProvider,
   isSearchProvider,
   type DetectedIntent,
   type RoutingStrategy,
@@ -692,7 +693,7 @@ export async function resolveRoutingTarget(
         .orderBy(asc(comboTiers.priority)),
     ]);
 
-  const llmConns = userConns.filter((c) => !isSearchProvider(c.provider));
+  const llmConns = userConns.filter((c) => !isNonLlmProvider(c.provider));
   const connMap = new Map(llmConns.map((c) => [c.id, c]));
   const tiersByComboId = new Map<string, TierRow[]>();
   for (const row of allUserTierRows) {

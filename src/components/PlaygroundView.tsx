@@ -16,7 +16,7 @@ import {
 import {
   getConnectionPrefix,
   getProviderSpec,
-  isSearchProvider,
+  isNonLlmProvider,
 } from "../shared/catalog.ts";
 import { getProviderVisual } from "../lib/providerVisuals.ts";
 import { useFocusTrap } from "../lib/useFocusTrap.ts";
@@ -461,7 +461,7 @@ export function PlaygroundView({
   const modelOptions = useMemo(() => {
     const list: Array<{ value: string; label: string }> = [];
     const hasActiveLlm = connections.some(
-      (c) => c.isActive && !isSearchProvider(c.provider)
+      (c) => c.isActive && !isNonLlmProvider(c.provider)
     );
     if (hasActiveLlm) {
       const activeComboNames = new Set(
@@ -487,7 +487,7 @@ export function PlaygroundView({
     }
     const seen = new Set<string>();
     for (const conn of connections) {
-      if (!conn.isActive || isSearchProvider(conn.provider)) continue;
+      if (!conn.isActive || isNonLlmProvider(conn.provider)) continue;
       const spec = getProviderSpec(conn.provider);
       const prefix = getConnectionPrefix(conn);
       const connModels = Array.from(
@@ -520,7 +520,7 @@ export function PlaygroundView({
   }, [combos, connections]);
 
   const activeLlmConnections = useMemo(
-    () => connections.filter((c) => c.isActive && !isSearchProvider(c.provider)),
+    () => connections.filter((c) => c.isActive && !isNonLlmProvider(c.provider)),
     [connections]
   );
 

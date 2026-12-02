@@ -13,7 +13,7 @@ import {
   PROVIDER_CATALOG,
   getConnectionPrefix,
   getProviderSpec,
-  isSearchProvider,
+  isNonLlmProvider,
 } from "../shared/catalog.ts";
 import { getProviderVisual } from "../lib/providerVisuals.ts";
 import type {
@@ -214,7 +214,7 @@ export function OverviewView({
   const [hoveredBucketIdx, setHoveredBucketIdx] = useState<number | null>(null);
   const [copiedCurl, setCopiedCurl] = useState(false);
   const [endpointMode, setEndpointMode] = useState<
-    "openai" | "responses" | "anthropic"
+    "openai" | "responses" | "anthropic" | "tts"
   >("openai");
   const [copiedChart, setCopiedChart] = useState(false);
 
@@ -615,7 +615,7 @@ export function OverviewView({
   }, [buckets]);
 
   const firstActiveLlmConn = connections.find(
-    (c) => c.isActive && !isSearchProvider(c.provider)
+    (c) => c.isActive && !isNonLlmProvider(c.provider)
   );
   const defaultModelAlias =
     combos.find((c) => c.isActive)?.name ||
@@ -654,12 +654,24 @@ curl ${environment.gatewayEndpoint}/responses \\
     "input": "Hello from AS ROUTER"
   }'`;
 
+  const ttsCurlSnippet = `# OpenAI-Compatible TTS / Voice (/v1/audio/speech)
+curl ${environment.gatewayEndpoint}/audio/speech \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${snippetApiKeyPlaceholder}" \\
+  -d '{
+    "model": "auto",
+    "voice": "Kore",
+    "input": "Hello from AS ROUTER voice gateway!"
+  }' --output speech.wav`;
+
   const activeSnippet =
     endpointMode === "anthropic"
       ? anthropicCurlSnippet
       : endpointMode === "responses"
         ? responsesCurlSnippet
-        : openaiCurlSnippet;
+        : endpointMode === "tts"
+          ? ttsCurlSnippet
+          : openaiCurlSnippet;
 
   const copyCurl = async () => {
     try {
@@ -1882,14 +1894,18 @@ curl ${environment.gatewayEndpoint}/responses \\
                 ? "Anthropic-Compatible Endpoint (/v1/messages)"
                 : endpointMode === "responses"
                   ? "OpenAI Responses Endpoint (/v1/responses)"
-                  : "OpenAI-Compatible Gateway Endpoint (/v1/chat/completions)"}
+                  : endpointMode === "tts"
+                    ? "Text-to-Speech Voice Endpoint (/v1/audio/speech)"
+                    : "OpenAI-Compatible Gateway Endpoint (/v1/chat/completions)"}
             </h3>
             <div className="mt-1 font-mono text-xs text-indigo-400 truncate">
               {endpointMode === "anthropic"
                 ? `${environment.gatewayEndpoint}/messages`
                 : endpointMode === "responses"
                   ? `${environment.gatewayEndpoint}/responses`
-                  : `${environment.gatewayEndpoint}/chat/completions`}
+                  : endpointMode === "tts"
+                    ? `${environment.gatewayEndpoint}/audio/speech`
+                    : `${environment.gatewayEndpoint}/chat/completions`}
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap shrink-0">
@@ -1926,6 +1942,17 @@ curl ${environment.gatewayEndpoint}/responses \\
                 }`}
               >
                 /v1/messages
+              </button>
+              <button
+                type="button"
+                onClick={() => setEndpointMode("tts")}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                  endpointMode === "tts"
+                    ? "bg-elevated text-indigo-300"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                TTS (/v1/audio/speech)
               </button>
             </div>
             <button
