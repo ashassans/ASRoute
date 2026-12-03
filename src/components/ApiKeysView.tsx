@@ -557,11 +557,16 @@ export function ApiKeysView({
                               setConfirmDeleteId(k.id);
                             }
                           }}
+                          onBlur={() =>
+                            setConfirmDeleteId((prev) =>
+                              prev === k.id ? null : prev
+                            )
+                          }
                           title="Revoke key"
-                          className={`p-1 transition-colors ${
+                          className={`p-1.5 rounded-md transition-colors ${
                             confirmDeleteId === k.id
                               ? "text-xs font-medium text-red-300 underline underline-offset-2"
-                              : "text-ink-muted hover:text-red-400"
+                              : "text-ink-muted hover:text-red-400 hover:bg-elevated"
                           }`}
                         >
                           {confirmDeleteId === k.id ? (
@@ -603,7 +608,7 @@ export function ApiKeysView({
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md bg-surface border border-hairline rounded-xl p-6 outline-none"
+              className="w-full max-w-md bg-surface border border-hairline rounded-xl p-5 sm:p-6 max-h-[90dvh] overflow-y-auto outline-none"
             >
             <div className="flex items-center justify-between pb-4 border-b border-hairline">
               <h3
@@ -616,7 +621,7 @@ export function ApiKeysView({
                 type="button"
                 aria-label="Close"
                 onClick={() => setShowCreate(false)}
-                className="text-ink-muted hover:text-ink"
+                className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-elevated transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -663,7 +668,7 @@ export function ApiKeysView({
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label
                     htmlFor="apikey-daily-tokens"

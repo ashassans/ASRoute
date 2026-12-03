@@ -527,7 +527,7 @@ print("Answer:", data.get("answer"))`,
               ) : (
                 <button
                   type="submit"
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold bg-gradient-to-r from-cyan-500 via-indigo-500 to-violet-500 hover:brightness-110 text-ink rounded-lg transition-all shadow-[0_6px_18px_rgba(34,211,238,0.2)] whitespace-nowrap shrink-0"
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold bg-gradient-to-r from-cyan-500 via-indigo-500 to-violet-500 hover:brightness-110 text-white rounded-lg transition-all shadow-[0_6px_18px_rgba(34,211,238,0.2)] whitespace-nowrap shrink-0"
                 >
                   <Search className="w-3.5 h-3.5" />
                   <span>Run Search</span>
@@ -535,7 +535,7 @@ print("Answer:", data.get("answer"))`,
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               <div>
                 <label className="block text-[11px] font-medium text-ink-muted mb-1">
                   Routing Engine

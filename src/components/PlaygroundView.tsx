@@ -1385,7 +1385,7 @@ export function PlaygroundView({
                       />
                     )}
                     {editingMsgId === msg.id ? (
-                      <div className="space-y-2 min-w-[240px] sm:min-w-[340px]">
+                      <div className="space-y-2 w-full min-w-0 sm:min-w-[320px]">
                         <textarea
                           rows={3}
                           value={editDraftText}
@@ -1676,8 +1676,9 @@ export function PlaygroundView({
               <span className="text-xs text-ink-2">Image attached</span>
               <button
                 type="button"
+                aria-label="Remove attached image"
                 onClick={() => setImageDataUrl(null)}
-                className="text-ink-dim hover:text-red-400"
+                className="p-1 rounded-md text-ink-dim hover:text-red-400 hover:bg-elevated transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

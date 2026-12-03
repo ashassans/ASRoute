@@ -1162,7 +1162,7 @@ export function ModelsView({
                   type="button"
                   aria-label="Close confirmation dialog"
                   onClick={() => setConfirmCheckOpen(false)}
-                  className="text-ink-muted hover:text-ink p-1 rounded-lg"
+                  className="text-ink-muted hover:text-ink p-1.5 rounded-lg hover:bg-elevated transition-colors"
                 >
                   <X className="w-4 h-4" />
                 </button>

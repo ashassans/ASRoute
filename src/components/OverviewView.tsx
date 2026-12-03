@@ -1066,8 +1066,23 @@ curl ${environment.gatewayEndpoint}/audio/speech \\
                   return (
                     <div
                       key={`${bucket.label}-${bIdx}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${bucket.label}: ${bucket.total} requests, ${formatUsdSmart(bucket.costUsd)}`}
                       onMouseEnter={() => setHoveredBucketIdx(bIdx)}
                       onMouseLeave={() => setHoveredBucketIdx(null)}
+                      onFocus={() => setHoveredBucketIdx(bIdx)}
+                      onBlur={() =>
+                        setHoveredBucketIdx((prev) => (prev === bIdx ? null : prev))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setHoveredBucketIdx((prev) =>
+                            prev === bIdx ? null : bIdx
+                          );
+                        }
+                      }}
                       onClick={() =>
                         setHoveredBucketIdx((prev) => (prev === bIdx ? null : bIdx))
                       }
@@ -1174,9 +1189,20 @@ curl ${environment.gatewayEndpoint}/audio/speech \\
 
           <div className="flex gap-3 mt-2">
             <div className="w-14 shrink-0" />
-            <div className="flex-1 flex items-center justify-between font-mono text-[11px] text-ink-muted tabular-nums px-1">
-              {xLabelIndices.map((idx) => (
-                <span key={idx}>{buckets[idx]?.label || ""}</span>
+            <div className="flex-1 flex items-center justify-between font-mono text-[10px] sm:text-[11px] text-ink-muted tabular-nums px-1">
+              {xLabelIndices.map((idx, pos) => (
+                <span
+                  key={idx}
+                  className={
+                    xLabelIndices.length > 5 &&
+                    pos % 2 === 1 &&
+                    pos !== xLabelIndices.length - 1
+                      ? "hidden sm:inline"
+                      : undefined
+                  }
+                >
+                  {buckets[idx]?.label || ""}
+                </span>
               ))}
             </div>
           </div>
@@ -1749,6 +1775,7 @@ curl ${environment.gatewayEndpoint}/audio/speech \\
                     return (
                       <span
                         key={spec.id}
+                        title={`${spec.label}${active ? " (Connected)" : " (Not connected)"}`}
                         className={`w-6 h-6 rounded-full border flex items-center justify-center font-mono text-[10px] font-bold transition-all ${
                           active ? "opacity-100 scale-105" : "border-hairline opacity-35"
                         }`}

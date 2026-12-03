@@ -34,7 +34,7 @@
     --text-primary: #fafafa;
     --text-secondary: #d4d4d8;
     --text-muted: #94a3b8;
-    --text-dim: #71717a;
+    --text-dim: #8b8b96;
     --accent-primary: #6366f1;
     --accent-indigo: #6366f1;
     --accent-hover: #4f46e5;
@@ -52,13 +52,14 @@
     --text-primary: #0f172a;
     --text-secondary: #334155;
     --text-muted: #475569;
-    --text-dim: #64748b;
+    --text-dim: #526075;
     --accent-primary: #4f46e5;
     --accent-indigo: #4f46e5;
     --accent-hover: #4338ca;
     --accent-cyan: #0891b2;
 
     /* Rich, accessible accent palette for light surfaces */
+    --color-indigo-100: #312e81;
     --color-indigo-200: #3730a3;
     --color-indigo-300: #4338ca;
     --color-indigo-400: #4338ca;
@@ -72,12 +73,15 @@
     --color-emerald-200: #065f46;
     --color-emerald-300: #047857;
     --color-emerald-400: #059669;
+    --color-emerald-500: #047857;
     --color-sky-300: #0369a1;
     --color-sky-400: #0284c7;
+    --color-cyan-200: #155e75;
     --color-cyan-300: #0e7490;
     --color-cyan-400: #0891b2;
     --color-teal-300: #0f766e;
     --color-teal-400: #0d9488;
+    --color-amber-200: #92400e;
     --color-amber-300: #b45309;
     --color-amber-400: #d97706;
     --color-orange-300: #c2410c;
@@ -137,6 +141,18 @@
     transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
+  select,
+  select option,
+  select optgroup {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
+  :where(button, [role="switch"], select, input, textarea, a, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+
   button:not(:disabled),
   [role="switch"]:not(:disabled),
   select:not(:disabled) {
@@ -146,6 +162,23 @@
   button:not(:disabled):active,
   [role="switch"]:not(:disabled):active {
     transform: scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .animate-pulse,
+  .animate-ping,
+  .animate-bounce {
+    animation: none !important;
+  }
+
+  button:not(:disabled):active,
+  [role="switch"]:not(:disabled):active {
+    transform: none;
   }
 }
 

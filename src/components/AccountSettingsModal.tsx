@@ -120,7 +120,7 @@ export function AccountSettingsModal({
         exit={{ opacity: 0, scale: 0.96, y: 8 }}
         transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-surface border border-hairline rounded-xl p-6 max-h-[90vh] overflow-y-auto outline-none"
+        className="w-full max-w-md bg-surface border border-hairline rounded-xl p-5 sm:p-6 max-h-[90dvh] overflow-y-auto outline-none"
       >
         <div className="flex items-center justify-between pb-4 border-b border-hairline">
           <h3
@@ -132,7 +132,7 @@ export function AccountSettingsModal({
           <button
             type="button"
             onClick={onClose}
-            className="text-ink-muted hover:text-ink"
+            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-elevated transition-colors"
             aria-label="Close"
           >
             <X className="w-4 h-4" />

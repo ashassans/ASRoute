@@ -27,6 +27,7 @@ interface LogsViewProps {
   onClearLogs: () => Promise<void>;
   onOpenPlayground?: () => void;
   onReplayInPlayground?: (modelId: string) => void;
+  onNotify?: (msg: string, tone?: "success" | "error") => void;
 }
 
 function parseHops(raw: string): FallbackHop[] {
@@ -61,6 +62,7 @@ export function LogsView({
   onClearLogs,
   onOpenPlayground,
   onReplayInPlayground,
+  onNotify,
 }: LogsViewProps) {
   const [filter, setFilter] = useState<"all" | "success" | "fallback" | "error">(
     "all"
@@ -556,7 +558,7 @@ export function LogsView({
                 type="button"
                 aria-label="Close trace inspector"
                 onClick={() => setSelectedLog(null)}
-                className="text-ink-muted hover:text-ink p-1"
+                className="text-ink-muted hover:text-ink p-1.5 rounded-lg hover:bg-elevated transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -589,9 +591,10 @@ export function LogsView({
                       )
                     );
                     setCopiedTrace(true);
+                    onNotify?.("Trace JSON copied.", "success");
                     setTimeout(() => setCopiedTrace(false), 1500);
                   } catch {
-                    // ignore clipboard failure
+                    onNotify?.("Clipboard access denied", "error");
                   }
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-canvas hover:bg-elevated border border-hairline text-ink-2 hover:text-ink rounded-lg transition-colors"

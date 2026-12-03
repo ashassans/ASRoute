@@ -1587,6 +1587,11 @@ export function ProvidersView({
                             setConfirmDeleteId(conn.id);
                           }
                         }}
+                        onBlur={() =>
+                          setConfirmDeleteId((prev) =>
+                            prev === conn.id ? null : prev
+                          )
+                        }
                         className={`text-xs font-medium ${
                           confirmDeleteId === conn.id
                             ? "text-red-300 underline underline-offset-2"
@@ -1607,16 +1612,16 @@ export function ProvidersView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-hairline text-xs text-ink-muted">
-                  <th className="py-3 px-5 font-medium">Connection</th>
-                  <th className="py-3 px-4 font-medium">Credential & Pool</th>
+                  <th className="py-3 px-4 lg:px-5 font-medium">Connection</th>
+                  <th className="hidden xl:table-cell py-3 px-4 font-medium">Credential & Pool</th>
                   <th className="py-3 px-4 font-medium">Circuit & RPM</th>
                   <th className="py-3 px-4 font-medium text-right">
                     Daily Quota
                   </th>
-                  <th className="py-3 px-4 font-medium text-right">
+                  <th className="hidden lg:table-cell py-3 px-4 font-medium text-right">
                     Monthly Spend
                   </th>
-                  <th className="py-3 px-5 font-medium text-right">Actions</th>
+                  <th className="py-3 px-4 lg:px-5 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline text-sm">
@@ -1816,7 +1821,7 @@ export function ProvidersView({
                           </div>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 align-top font-mono text-xs text-ink-2">
+                      <td className="hidden xl:table-cell py-3.5 px-4 align-top font-mono text-xs text-ink-2">
                         <div>{conn.maskedKey}</div>
                         {conn.poolKeyCount > 0 && (
                           <div className="mt-1 text-[11px] text-emerald-400">
@@ -1871,13 +1876,13 @@ export function ProvidersView({
                           </>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 align-top text-right font-mono text-xs text-ink-2 tabular-nums">
+                      <td className="hidden lg:table-cell py-3.5 px-4 align-top text-right font-mono text-xs text-ink-2 tabular-nums">
                         ${conn.usedCostMonth.toFixed(4)}
                         {conn.monthlyUsdQuota
                           ? ` / $${conn.monthlyUsdQuota.toFixed(2)}`
                           : ""}
                       </td>
-                      <td className="py-3.5 px-5 align-top text-right">
+                      <td className="py-3.5 px-4 lg:px-5 align-top text-right">
                         <div className="inline-flex items-center justify-end gap-3 relative">
                           <button
                             type="button"
@@ -2475,6 +2480,11 @@ export function ProvidersView({
                                 setConfirmDeleteId(conn.id);
                               }
                             }}
+                            onBlur={() =>
+                              setConfirmDeleteId((prev) =>
+                                prev === conn.id ? null : prev
+                              )
+                            }
                             className={`text-xs font-medium ${
                               confirmDeleteId === conn.id
                                 ? "text-red-300 underline underline-offset-2"
@@ -2768,6 +2778,11 @@ export function ProvidersView({
                                   setConfirmDeleteId(conn.id);
                                 }
                               }}
+                              onBlur={() =>
+                                setConfirmDeleteId((prev) =>
+                                  prev === conn.id ? null : prev
+                                )
+                              }
                               className={`text-xs font-medium ${
                                 confirmDeleteId === conn.id
                                   ? "text-red-300 underline underline-offset-2"
@@ -2840,7 +2855,7 @@ export function ProvidersView({
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-lg bg-surface border border-hairline rounded-xl p-6 max-h-[90vh] overflow-y-auto outline-none"
+              className="w-full max-w-lg bg-surface border border-hairline rounded-xl p-5 sm:p-6 max-h-[90dvh] overflow-y-auto outline-none"
             >
             <div className="flex items-center justify-between pb-4 border-b border-hairline">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -2864,7 +2879,7 @@ export function ProvidersView({
                 type="button"
                 aria-label="Close"
                 onClick={closeProviderModal}
-                className="text-ink-muted hover:text-ink"
+                className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-elevated transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>

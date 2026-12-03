@@ -1067,11 +1067,16 @@ export function CombosView({
                             setConfirmDeleteId(combo.id);
                           }
                         }}
+                        onBlur={() =>
+                          setConfirmDeleteId((prev) =>
+                            prev === combo.id ? null : prev
+                          )
+                        }
                         title="Delete combo"
-                        className={`p-1 transition-colors ${
+                        className={`p-1.5 rounded-md transition-colors ${
                           confirmDeleteId === combo.id
                             ? "text-xs font-medium text-red-300 underline underline-offset-2"
-                            : "text-ink-muted hover:text-red-400"
+                            : "text-ink-muted hover:text-red-400 hover:bg-elevated"
                         }`}
                       >
                         {confirmDeleteId === combo.id ? (
@@ -1450,7 +1455,7 @@ export function CombosView({
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-2xl bg-surface border border-hairline rounded-xl p-6 max-h-[90vh] overflow-y-auto outline-none"
+              className="w-full max-w-2xl bg-surface border border-hairline rounded-xl p-5 sm:p-6 max-h-[90dvh] overflow-y-auto outline-none"
             >
             <div className="flex items-center justify-between pb-4 border-b border-hairline">
               <h3
@@ -1465,7 +1470,7 @@ export function CombosView({
                 type="button"
                 aria-label="Close modal"
                 onClick={() => setShowBuilder(false)}
-                className="text-ink-muted hover:text-ink"
+                className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-elevated transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1724,7 +1729,7 @@ export function CombosView({
                             aria-label={`Move tier ${idx + 1} up`}
                             onClick={() => reorderTiers(idx, idx - 1)}
                             disabled={idx === 0}
-                            className="p-1 text-ink-muted hover:text-ink disabled:opacity-30"
+                            className="p-1.5 rounded-md text-ink-muted hover:text-ink hover:bg-elevated disabled:opacity-30 transition-colors"
                           >
                             <ArrowUp className="w-3.5 h-3.5" />
                           </button>
@@ -1733,7 +1738,7 @@ export function CombosView({
                             aria-label={`Move tier ${idx + 1} down`}
                             onClick={() => reorderTiers(idx, idx + 1)}
                             disabled={idx === tiers.length - 1}
-                            className="p-1 text-ink-muted hover:text-ink disabled:opacity-30"
+                            className="p-1.5 rounded-md text-ink-muted hover:text-ink hover:bg-elevated disabled:opacity-30 transition-colors"
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
                           </button>
@@ -1746,7 +1751,7 @@ export function CombosView({
                               )
                             }
                             disabled={tiers.length <= 1}
-                            className="p-1 text-ink-muted hover:text-red-400 disabled:opacity-30"
+                            className="p-1.5 rounded-md text-ink-muted hover:text-red-400 hover:bg-elevated disabled:opacity-30 transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   Activity,
+  AlertCircle,
   Check,
+  CheckCircle2,
   Copy,
   Cpu,
   Globe,
@@ -75,18 +77,19 @@ const NAV_ITEMS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
   accent: string;
+  group: string;
 }> = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard, accent: "#6366F1" },
-  { id: "provider-list", label: "Provider List", icon: Plug, accent: "#0284C7" },
-  { id: "provider-connected", label: "Provider Connected", icon: Server, accent: "#059669" },
-  { id: "models", label: "Models", icon: Cpu, accent: "#9333EA" },
-  { id: "combos", label: "Combos", icon: Layers, accent: "#DB2777" },
-  { id: "keys", label: "API Keys", icon: KeyRound, accent: "#D97706" },
-  { id: "search", label: "Search", icon: Search, accent: "#0891B2" },
-  { id: "search-providers", label: "Search Providers", icon: Globe, accent: "#0D9488" },
-  { id: "audio-providers", label: "Audio Providers", icon: Volume2, accent: "#EC4899" },
-  { id: "logs", label: "Live Logs", icon: Activity, accent: "#EA580C" },
-  { id: "playground", label: "Playground", icon: Terminal, accent: "#2563EB" },
+  { id: "overview", label: "Overview", icon: LayoutDashboard, accent: "#6366F1", group: "Core" },
+  { id: "provider-list", label: "Provider List", icon: Plug, accent: "#0284C7", group: "Routing & Keys" },
+  { id: "provider-connected", label: "Provider Connected", icon: Server, accent: "#059669", group: "Routing & Keys" },
+  { id: "models", label: "Models", icon: Cpu, accent: "#9333EA", group: "Routing & Keys" },
+  { id: "combos", label: "Combos", icon: Layers, accent: "#DB2777", group: "Routing & Keys" },
+  { id: "keys", label: "API Keys", icon: KeyRound, accent: "#D97706", group: "Routing & Keys" },
+  { id: "search", label: "Search", icon: Search, accent: "#0891B2", group: "Search & Audio" },
+  { id: "search-providers", label: "Search Providers", icon: Globe, accent: "#0D9488", group: "Search & Audio" },
+  { id: "audio-providers", label: "Audio Providers", icon: Volume2, accent: "#EC4899", group: "Search & Audio" },
+  { id: "logs", label: "Live Logs", icon: Activity, accent: "#EA580C", group: "Tools & Logs" },
+  { id: "playground", label: "Playground", icon: Terminal, accent: "#2563EB", group: "Tools & Logs" },
 ];
 
 const VALID_TABS = new Set<NavTab>([
@@ -1019,13 +1022,20 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-1">
-          {NAV_ITEMS.map((item) => {
+        <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-1">
+          {NAV_ITEMS.map((item, idx) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
+            const showGroup =
+              idx > 0 && item.group !== NAV_ITEMS[idx - 1].group;
             return (
+              <React.Fragment key={item.id}>
+                {showGroup && (
+                  <div className="pt-3 pb-1 px-3 text-[10px] font-mono uppercase tracking-wider text-ink-dim select-none">
+                    {item.group}
+                  </div>
+                )}
               <button
-                key={item.id}
                 type="button"
                 onClick={() => navigateTab(item.id)}
                 className={`relative w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
@@ -1097,6 +1107,7 @@ export default function App() {
                   </span>
                 )}
               </button>
+              </React.Fragment>
             );
           })}
         </nav>
@@ -1180,18 +1191,25 @@ export default function App() {
                   type="button"
                   aria-label="Close navigation"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="text-ink-muted hover:text-ink"
+                  className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-ink-muted hover:text-ink hover:bg-elevated transition-colors"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <nav className="mt-4 flex-1 min-h-0 overflow-y-auto space-y-1 pr-1">
-                {NAV_ITEMS.map((item) => {
+              <nav className="mt-3 flex-1 min-h-0 overflow-y-auto space-y-1 pr-1">
+                {NAV_ITEMS.map((item, idx) => {
                   const Icon = item.icon;
                   const isActive = activeTab === item.id;
+                  const showGroup =
+                    idx > 0 && item.group !== NAV_ITEMS[idx - 1].group;
                   return (
+                    <React.Fragment key={item.id}>
+                      {showGroup && (
+                        <div className="pt-3 pb-1 px-3 text-[10px] font-mono uppercase tracking-wider text-ink-dim select-none">
+                          {item.group}
+                        </div>
+                      )}
                     <button
-                      key={item.id}
                       type="button"
                       onClick={() => {
                         navigateTab(item.id);
@@ -1266,9 +1284,42 @@ export default function App() {
                         </span>
                       )}
                     </button>
+                    </React.Fragment>
                   );
                 })}
               </nav>
+              <button
+                type="button"
+                onClick={async () => {
+                  const baseUrl =
+                    workspace?.environment.gatewayEndpoint ||
+                    (typeof window !== "undefined"
+                      ? `${window.location.origin}/v1`
+                      : "");
+                  if (!baseUrl) return;
+                  try {
+                    await navigator.clipboard.writeText(baseUrl);
+                    setCopiedBaseUrl(true);
+                    notify("Base URL copied.", "success");
+                    setTimeout(() => setCopiedBaseUrl(false), 1800);
+                  } catch {
+                    notify("Clipboard access denied", "error");
+                  }
+                }}
+                className="mt-3 mb-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-ink-2 hover:text-ink bg-canvas hover:bg-elevated border border-hairline rounded-lg transition-colors"
+              >
+                {copiedBaseUrl ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Base URL Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Copy Gateway Base URL</span>
+                  </>
+                )}
+              </button>
             </div>
             <div className="pt-3 border-t border-hairline flex items-center justify-between gap-2">
               <div className="text-xs min-w-0">
@@ -1323,17 +1374,17 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 md:pl-[248px] flex flex-col min-w-0 relative z-10">
         {/* Top Bar Contract */}
-        <header className="h-16 px-4 sm:px-8 border-b border-hairline flex items-center justify-between gap-4 sticky top-0 z-30 bg-surface">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-16 px-3 sm:px-8 border-b border-hairline flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30 bg-surface">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden p-1.5 text-ink-muted hover:text-ink"
+              className="md:hidden w-9 h-9 inline-flex items-center justify-center rounded-lg text-ink-muted hover:text-ink hover:bg-elevated transition-colors shrink-0"
               aria-label="Open navigation"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm truncate">
+            <div className="flex items-center gap-2 text-sm min-w-0">
               <img
                 src="/assets/as-logo.svg"
                 alt="AS ROUTER"
@@ -1352,7 +1403,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <ThemeToggle />
 
             <button
@@ -1360,7 +1411,7 @@ export default function App() {
               onClick={() => setCommandPaletteOpen(true)}
               aria-label="Open command palette"
               title="Command Palette (Cmd+K / Ctrl+K)"
-              className="inline-flex items-center gap-2 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-ink-muted hover:text-ink bg-surface hover:bg-elevated border border-hairline rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-2 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-ink-muted hover:text-ink bg-surface hover:bg-elevated border border-hairline rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Search className="w-3.5 h-3.5 text-indigo-400" />
               <span className="hidden lg:inline">Search commands...</span>
@@ -1387,7 +1438,7 @@ export default function App() {
                   notify("Clipboard access denied", "error");
                 }
               }}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-ink-2 hover:text-ink bg-surface hover:bg-elevated border border-hairline rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-ink-2 hover:text-ink bg-surface hover:bg-elevated border border-hairline rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               {copiedBaseUrl ? (
                 <>
@@ -1397,8 +1448,7 @@ export default function App() {
               ) : (
                 <>
                   <Copy className="w-3.5 h-3.5 text-ink-muted" />
-                  <span className="sm:hidden">Copy URL</span>
-                  <span className="hidden sm:inline">Copy Base URL</span>
+                  <span>Copy Base URL</span>
                 </>
               )}
             </button>
@@ -1567,6 +1617,7 @@ export default function App() {
                     onReplayInPlayground={(modelId) =>
                       openPlaygroundWith({ model: modelId })
                     }
+                    onNotify={notify}
                   />
                 )}
                 {activeTab === "playground" && (
@@ -1595,13 +1646,20 @@ export default function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.96 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className={`fixed bottom-4 right-4 left-4 sm:left-auto sm:max-w-sm z-50 px-4 py-3 rounded-xl border text-xs flex items-center justify-between gap-3 shadow-2xl backdrop-blur-md ${
+            className={`fixed bottom-5 right-4 left-4 sm:left-auto sm:max-w-sm z-50 px-4 py-3 rounded-xl border text-xs flex items-center justify-between gap-3 shadow-2xl backdrop-blur-md ${
               toast.tone === "error"
                 ? "bg-surface/95 border-red-500/40 text-red-200"
                 : "bg-surface/95 border-emerald-500/40 text-emerald-200"
             }`}
           >
-            <span className="leading-snug">{toast.message}</span>
+            <div className="flex items-center gap-2.5 min-w-0">
+              {toast.tone === "error" ? (
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <span className="leading-snug">{toast.message}</span>
+            </div>
             <button
               type="button"
               aria-label="Dismiss notification"
@@ -1612,7 +1670,7 @@ export default function App() {
                 }
                 setToast(null);
               }}
-              className="text-current opacity-75 hover:opacity-100 shrink-0 p-0.5"
+              className="text-current opacity-75 hover:opacity-100 shrink-0 p-1 rounded-md hover:bg-elevated/60"
             >
               <X className="w-3.5 h-3.5" />
             </button>
