@@ -28,7 +28,14 @@ import {
   parseAvailableModels,
 } from "./utils/connections.ts";
 
-export type TtsAudioFormat = "mp3" | "opus" | "aac" | "flac" | "wav" | "pcm";
+export type TtsAudioFormat =
+  | "mp3"
+  | "opus"
+  | "ogg"
+  | "aac"
+  | "flac"
+  | "wav"
+  | "pcm";
 
 export interface NormalizedTtsRequest {
   model: string;
@@ -37,7 +44,17 @@ export interface NormalizedTtsRequest {
   voice?: string;
   response_format?: TtsAudioFormat;
   speed?: number;
+  stability?: number;
+  similarity_boost?: number;
+  style_weight?: number;
+  pitch?: number;
+  language?: string;
+  emotion?: string;
+  sample_rate?: number;
   instructions?: string;
+  voice_clone?: boolean;
+  reference_audio?: string;
+  reference_text?: string;
 }
 
 export interface GatewayVoiceEntry {
@@ -48,7 +65,11 @@ export interface GatewayVoiceEntry {
   connection_id: string;
   connection_name: string;
   model: string;
-  language?: string;
+  language: string;
+  gender: string;
+  preview_url: string;
+  tags: string[];
+  description: string;
 }
 
 export interface TtsExecutionResult {
@@ -159,6 +180,7 @@ export function wrapPcm16LeAsWav(
 const AUDIO_FORMAT_MIME: Record<TtsAudioFormat, string> = {
   mp3: "audio/mpeg",
   opus: "audio/opus",
+  ogg: "audio/ogg",
   aac: "audio/aac",
   flac: "audio/flac",
   wav: "audio/wav",
@@ -263,10 +285,47 @@ interface TtsCandidate {
   tierId: string;
 }
 
+const VOICE_CLONING_PROVIDERS = new Set([
+  "fish-audio",
+  "elevenlabs",
+  "cartesia",
+  "custom",
+]);
+
+function stripBase64DataPrefix(raw: string): {
+  base64: string;
+  mimeType: string;
+  ext: string;
+} {
+  const trimmed = raw.trim();
+  const match = /^data:(audio\/[a-z0-9.+-]+);base64,/i.exec(trimmed);
+  if (match) {
+    const mimeType = match[1].toLowerCase();
+    const ext = mimeType.includes("wav")
+      ? "wav"
+      : mimeType.includes("ogg")
+        ? "ogg"
+        : mimeType.includes("webm")
+          ? "webm"
+          : "mp3";
+    return {
+      base64: trimmed.slice(match[0].length).replace(/\s+/g, ""),
+      mimeType,
+      ext,
+    };
+  }
+  return {
+    base64: trimmed.replace(/\s+/g, ""),
+    mimeType: "audio/mpeg",
+    ext: "mp3",
+  };
+}
+
 async function resolveTtsCandidates(
   userId: string,
   requestedModel: string,
-  requestedProvider?: string
+  requestedProvider?: string,
+  voiceClone?: boolean
 ): Promise<{
   comboName: string | null;
   candidates: TtsCandidate[];
@@ -393,10 +452,6 @@ async function resolveTtsCandidates(
   const isAuto = trimmed.toLowerCase() === "auto";
   const hintedProvider = isAuto ? null : inferTtsProviderHint(trimmed);
 
-  // Rank connections cleanly:
-  // 1. Exact model in availableModels/defaultModel
-  // 2. Provider matches implicit model hint (or for auto: dedicated audio providers -> openai -> gemini -> groq -> custom)
-  // 3. Connections that advertise TTS models
   const providerPriority: Record<string, number> = {
     elevenlabs: 1,
     openai: 2,
@@ -412,6 +467,12 @@ async function resolveTtsCandidates(
   };
 
   const ranked = [...llmConns].sort((a, b) => {
+    if (voiceClone) {
+      const aClone = VOICE_CLONING_PROVIDERS.has(a.provider) ? 0 : 1;
+      const bClone = VOICE_CLONING_PROVIDERS.has(b.provider) ? 0 : 1;
+      if (aClone !== bClone) return aClone - bClone;
+    }
+
     const aModels = [
       ...(a.defaultModel ? [a.defaultModel] : []),
       ...parseAvailableModels(a.availableModels),
@@ -444,9 +505,9 @@ async function resolveTtsCandidates(
     return (providerPriority[a.provider] ?? 99) - (providerPriority[b.provider] ?? 99);
   });
 
-  // Exclude pure Anthropic connections when auto-routing because Anthropic has no native /audio/speech API
   const usable = ranked.filter(
     (c) =>
+      (!voiceClone || VOICE_CLONING_PROVIDERS.has(c.provider)) &&
       !(
         isAuto &&
         (c.provider === "anthropic" ||
@@ -455,7 +516,7 @@ async function resolveTtsCandidates(
           c.provider === "perplexity")
       )
   );
-  const finalConns = usable.length > 0 ? usable : ranked;
+  const finalConns = usable.length > 0 ? usable : voiceClone ? [] : ranked;
 
   return {
     comboName: null,
@@ -509,11 +570,25 @@ async function invokeGeminiTts(params: {
   });
 
   const voiceName = resolveGeminiTtsVoice(params.request.voice);
+  const styleDirectives = [
+    params.request.instructions?.trim(),
+    params.request.emotion ? `emotion: ${params.request.emotion}` : "",
+    params.request.language ? `language: ${params.request.language}` : "",
+    typeof params.request.speed === "number" && params.request.speed !== 1
+      ? `speaking pace: ${params.request.speed}x`
+      : "",
+    typeof params.request.pitch === "number" && params.request.pitch !== 0
+      ? `pitch adjustment: ${params.request.pitch}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+
   const part: Record<string, unknown> = {
     text: params.request.input,
   };
-  if (params.request.instructions?.trim()) {
-    part.speechMetadata = { style: params.request.instructions.trim() };
+  if (styleDirectives) {
+    part.speechMetadata = { style: styleDirectives };
   }
 
   const abortPromise = params.signal
@@ -580,8 +655,6 @@ async function invokeGeminiTts(params: {
     };
   }
 
-  // Gemini unary generateContent normally returns complete WAV (audio/wav),
-  // but wrap raw L16 PCM safely if RIFF header is missing.
   const wavBuf =
     hasRiffHeader || mimeType.includes("wav")
       ? rawBuf
@@ -608,7 +681,8 @@ async function invokeOpenAiCompatibleTts(params: {
     await validateOutboundUrlWithDns(`${base}/audio/speech`, "provider base URL")
   ).toString();
 
-  const format: TtsAudioFormat = params.request.response_format || "mp3";
+  const requestedFmt = params.request.response_format || "mp3";
+  const upstreamFmt = requestedFmt === "ogg" ? "opus" : requestedFmt;
   const voiceUsed =
     params.request.voice?.trim() ||
     (params.conn.provider === "groq" ? "Fritz-PlayAI" : "alloy");
@@ -617,7 +691,7 @@ async function invokeOpenAiCompatibleTts(params: {
     model: params.model,
     input: params.request.input,
     voice: voiceUsed,
-    response_format: format,
+    response_format: upstreamFmt,
   };
   if (
     typeof params.request.speed === "number" &&
@@ -625,8 +699,36 @@ async function invokeOpenAiCompatibleTts(params: {
   ) {
     payload.speed = Math.min(4.0, Math.max(0.25, params.request.speed));
   }
-  if (params.request.instructions?.trim()) {
-    payload.instructions = params.request.instructions.trim();
+  const combinedInstructions = [
+    params.request.instructions?.trim(),
+    params.request.emotion ? `Emotion: ${params.request.emotion}` : "",
+    params.request.language ? `Language: ${params.request.language}` : "",
+    typeof params.request.pitch === "number" && params.request.pitch !== 0
+      ? `Pitch: ${params.request.pitch}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(". ");
+  if (combinedInstructions) {
+    payload.instructions = combinedInstructions;
+  }
+  if (params.conn.provider === "custom") {
+    if (params.request.voice_clone && params.request.reference_audio) {
+      payload.voice_clone = true;
+      payload.reference_audio = stripBase64DataPrefix(params.request.reference_audio).base64;
+      if (params.request.reference_text) {
+        payload.reference_text = params.request.reference_text;
+      }
+    }
+    if (typeof params.request.sample_rate === "number") {
+      payload.sample_rate = params.request.sample_rate;
+    }
+    if (params.request.language) {
+      payload.language = params.request.language;
+    }
+    if (params.request.emotion) {
+      payload.emotion = params.request.emotion;
+    }
   }
 
   const upstreamRes = await fetch(endpoint, {
@@ -671,14 +773,16 @@ async function invokeOpenAiCompatibleTts(params: {
     .split(";")[0]
     .trim();
   const contentType =
-    headerMime && headerMime.startsWith("audio/")
-      ? headerMime
-      : AUDIO_FORMAT_MIME[format] || "audio/mpeg";
+    requestedFmt === "ogg"
+      ? "audio/ogg"
+      : headerMime && headerMime.startsWith("audio/")
+        ? headerMime
+        : AUDIO_FORMAT_MIME[requestedFmt] || "audio/mpeg";
 
   return {
     audioBuffer,
     contentType,
-    format,
+    format: requestedFmt,
     voiceUsed,
   };
 }
@@ -703,21 +807,71 @@ async function invokeElevenLabsTts(params: {
   const spec = getProviderSpec(params.conn.provider);
   const base = (params.conn.baseUrl || spec.defaultBaseUrl).replace(/\/+$/, "");
   const requestedVoice = (params.request.voice || "").trim();
-  const voiceId =
+  let voiceId =
     ELEVENLABS_VOICE_MAP[requestedVoice.toLowerCase()] ||
     requestedVoice ||
     "21m00Tcm4TlvDq8ikWAM";
 
+  let tempClonedVoiceId: string | null = null;
+  if (params.request.voice_clone && params.request.reference_audio) {
+    const parsedAudio = stripBase64DataPrefix(params.request.reference_audio);
+    const audioBytes = Buffer.from(parsedAudio.base64, "base64");
+    if (audioBytes.length === 0) {
+      throw new UpstreamHttpError(
+        "Voice cloning requires a valid base64 'reference_audio' payload.",
+        400,
+        false
+      );
+    }
+    const cloneEndpoint = (
+      await validateOutboundUrlWithDns(`${base}/voices/add`, "provider base URL")
+    ).toString();
+    const form = new FormData();
+    form.append("name", `asrouter_clone_${Date.now()}`);
+    form.append(
+      "files",
+      new Blob([audioBytes], { type: parsedAudio.mimeType }),
+      `reference.${parsedAudio.ext}`
+    );
+    const cloneRes = await fetch(cloneEndpoint, {
+      method: "POST",
+      headers: { "xi-api-key": params.apiKey },
+      body: form,
+      signal: params.signal
+        ? AbortSignal.any([params.signal, AbortSignal.timeout(45000)])
+        : AbortSignal.timeout(45000),
+    });
+    if (!cloneRes.ok) {
+      const errText = await cloneRes.text();
+      throw new UpstreamHttpError(
+        errText.slice(0, 400) || `ElevenLabs Voice Clone HTTP ${cloneRes.status}`,
+        cloneRes.status,
+        cloneRes.status === 429 || cloneRes.status >= 500
+      );
+    }
+    const cloneData = (await cloneRes.json()) as { voice_id?: string };
+    if (!cloneData.voice_id) {
+      throw new UpstreamHttpError(
+        "ElevenLabs voice cloning did not return a voice_id.",
+        502,
+        false
+      );
+    }
+    voiceId = cloneData.voice_id;
+    tempClonedVoiceId = cloneData.voice_id;
+  }
+
   const format: TtsAudioFormat =
     params.request.response_format === "pcm"
       ? "pcm"
-      : params.request.response_format === "opus"
-        ? "opus"
+      : params.request.response_format === "opus" ||
+          params.request.response_format === "ogg"
+        ? params.request.response_format
         : "mp3";
   const outputFormatParam =
     format === "pcm"
       ? "pcm_24000"
-      : format === "opus"
+      : format === "opus" || format === "ogg"
         ? "opus_48000_64"
         : "mp3_44100_128";
 
@@ -728,40 +882,85 @@ async function invokeElevenLabsTts(params: {
     )
   ).toString();
 
-  const upstreamRes = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "xi-api-key": params.apiKey,
-    },
-    body: JSON.stringify({
-      text: params.request.input,
-      model_id: params.model || "eleven_flash_v2_5",
-    }),
-    signal: params.signal
-      ? AbortSignal.any([params.signal, AbortSignal.timeout(45000)])
-      : AbortSignal.timeout(45000),
-  });
-
-  if (!upstreamRes.ok) {
-    const errText = await upstreamRes.text();
-    throw new UpstreamHttpError(
-      errText.slice(0, 400) || `ElevenLabs HTTP ${upstreamRes.status}`,
-      upstreamRes.status,
-      upstreamRes.status === 429 || upstreamRes.status >= 500
+  const voiceSettings: Record<string, number> = {};
+  if (typeof params.request.stability === "number") {
+    voiceSettings.stability = Math.min(1, Math.max(0, params.request.stability));
+  }
+  if (typeof params.request.similarity_boost === "number") {
+    voiceSettings.similarity_boost = Math.min(
+      1,
+      Math.max(0, params.request.similarity_boost)
     );
   }
-
-  const audioBuffer = Buffer.from(await upstreamRes.arrayBuffer());
-  if (audioBuffer.length === 0) {
-    throw new UpstreamHttpError("ElevenLabs returned empty audio.", 502, true);
+  if (typeof params.request.style_weight === "number") {
+    voiceSettings.style = Math.min(1, Math.max(0, params.request.style_weight));
   }
-  return {
-    audioBuffer,
-    contentType: AUDIO_FORMAT_MIME[format] || "audio/mpeg",
-    format,
-    voiceUsed: voiceId,
+  if (typeof params.request.speed === "number") {
+    voiceSettings.speed = Math.min(1.2, Math.max(0.7, params.request.speed));
+  }
+
+  const bodyPayload: Record<string, unknown> = {
+    text: params.request.input,
+    model_id: params.model || "eleven_flash_v2_5",
   };
+  if (Object.keys(voiceSettings).length > 0) {
+    bodyPayload.voice_settings = voiceSettings;
+  }
+  if (params.request.language?.trim()) {
+    bodyPayload.language_code = params.request.language.trim().split(/[-_]/)[0].toLowerCase();
+  }
+
+  try {
+    const upstreamRes = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "xi-api-key": params.apiKey,
+      },
+      body: JSON.stringify(bodyPayload),
+      signal: params.signal
+        ? AbortSignal.any([params.signal, AbortSignal.timeout(45000)])
+        : AbortSignal.timeout(45000),
+    });
+
+    if (!upstreamRes.ok) {
+      const errText = await upstreamRes.text();
+      throw new UpstreamHttpError(
+        errText.slice(0, 400) || `ElevenLabs HTTP ${upstreamRes.status}`,
+        upstreamRes.status,
+        upstreamRes.status === 429 || upstreamRes.status >= 500
+      );
+    }
+
+    const audioBuffer = Buffer.from(await upstreamRes.arrayBuffer());
+    if (audioBuffer.length === 0) {
+      throw new UpstreamHttpError("ElevenLabs returned empty audio.", 502, true);
+    }
+    return {
+      audioBuffer,
+      contentType: AUDIO_FORMAT_MIME[format] || "audio/mpeg",
+      format,
+      voiceUsed: voiceId,
+    };
+  } finally {
+    if (tempClonedVoiceId) {
+      try {
+        const delUrl = (
+          await validateOutboundUrlWithDns(
+            `${base}/voices/${encodeURIComponent(tempClonedVoiceId)}`,
+            "provider base URL"
+          )
+        ).toString();
+        await fetch(delUrl, {
+          method: "DELETE",
+          headers: { "xi-api-key": params.apiKey },
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch {
+        // best-effort cleanup of ephemeral clone
+      }
+    }
+  }
 }
 
 async function invokeDeepgramTts(params: {
@@ -785,10 +984,17 @@ async function invokeDeepgramTts(params: {
         ? "pcm"
         : "mp3";
   const encoding = format === "pcm" ? "linear16" : format === "wav" ? "linear16" : "mp3";
+  const sampleRateParam =
+    typeof params.request.sample_rate === "number" &&
+    params.request.sample_rate >= 8000 &&
+    params.request.sample_rate <= 48000 &&
+    format !== "mp3"
+      ? `&sample_rate=${Math.round(params.request.sample_rate)}`
+      : "";
   const query =
     format === "wav"
-      ? `model=${encodeURIComponent(auraModel)}&encoding=linear16&container=wav`
-      : `model=${encodeURIComponent(auraModel)}&encoding=${encoding}`;
+      ? `model=${encodeURIComponent(auraModel)}&encoding=linear16&container=wav${sampleRateParam}`
+      : `model=${encodeURIComponent(auraModel)}&encoding=${encoding}${sampleRateParam}`;
 
   const endpoint = (
     await validateOutboundUrlWithDns(`${base}/speak?${query}`, "provider base URL")
@@ -838,9 +1044,65 @@ async function invokeCartesiaTts(params: {
   const base = (params.conn.baseUrl || spec.defaultBaseUrl).replace(/\/+$/, "");
   const requestedVoice = (params.request.voice || "").trim();
   const isUuidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(requestedVoice);
-  const voiceId = isUuidLike
+  let voiceId = isUuidLike
     ? requestedVoice
     : "a0e99841-438c-4a64-b679-ae501e7d6091";
+
+  let tempClonedVoiceId: string | null = null;
+  if (params.request.voice_clone && params.request.reference_audio) {
+    const parsedAudio = stripBase64DataPrefix(params.request.reference_audio);
+    const audioBytes = Buffer.from(parsedAudio.base64, "base64");
+    if (audioBytes.length === 0) {
+      throw new UpstreamHttpError(
+        "Voice cloning requires a valid base64 'reference_audio' payload.",
+        400,
+        false
+      );
+    }
+    const cloneEndpoint = (
+      await validateOutboundUrlWithDns(`${base}/voices/clone`, "provider base URL")
+    ).toString();
+    const form = new FormData();
+    form.append("name", `asrouter_clone_${Date.now()}`);
+    form.append(
+      "language",
+      (params.request.language || "en").split(/[-_]/)[0].toLowerCase()
+    );
+    form.append(
+      "clip",
+      new Blob([audioBytes], { type: parsedAudio.mimeType }),
+      `reference.${parsedAudio.ext}`
+    );
+    const cloneRes = await fetch(cloneEndpoint, {
+      method: "POST",
+      headers: {
+        "X-API-Key": params.apiKey,
+        "Cartesia-Version": "2024-06-10",
+      },
+      body: form,
+      signal: params.signal
+        ? AbortSignal.any([params.signal, AbortSignal.timeout(45000)])
+        : AbortSignal.timeout(45000),
+    });
+    if (!cloneRes.ok) {
+      const errText = await cloneRes.text();
+      throw new UpstreamHttpError(
+        errText.slice(0, 400) || `Cartesia Voice Clone HTTP ${cloneRes.status}`,
+        cloneRes.status,
+        cloneRes.status === 429 || cloneRes.status >= 500
+      );
+    }
+    const cloneData = (await cloneRes.json()) as { id?: string };
+    if (!cloneData.id) {
+      throw new UpstreamHttpError(
+        "Cartesia voice cloning did not return a voice id.",
+        502,
+        false
+      );
+    }
+    voiceId = cloneData.id;
+    tempClonedVoiceId = cloneData.id;
+  }
 
   const format: TtsAudioFormat =
     params.request.response_format === "wav"
@@ -849,54 +1111,117 @@ async function invokeCartesiaTts(params: {
         ? "pcm"
         : "mp3";
 
+  const validSampleRate =
+    typeof params.request.sample_rate === "number" &&
+    params.request.sample_rate >= 8000 &&
+    params.request.sample_rate <= 48000
+      ? Math.round(params.request.sample_rate)
+      : undefined;
+
   const outputFormat =
     format === "wav"
-      ? { container: "wav", encoding: "pcm_s16le", sample_rate: 24000 }
+      ? {
+          container: "wav",
+          encoding: "pcm_s16le",
+          sample_rate: validSampleRate || 24000,
+        }
       : format === "pcm"
-        ? { container: "raw", encoding: "pcm_s16le", sample_rate: 24000 }
-        : { container: "mp3", bit_rate: 128000, sample_rate: 44100 };
+        ? {
+            container: "raw",
+            encoding: "pcm_s16le",
+            sample_rate: validSampleRate || 24000,
+          }
+        : {
+            container: "mp3",
+            bit_rate: 128000,
+            sample_rate: validSampleRate || 44100,
+          };
 
   const endpoint = (
     await validateOutboundUrlWithDns(`${base}/tts/bytes`, "provider base URL")
   ).toString();
 
-  const upstreamRes = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-API-Key": params.apiKey,
-      "Cartesia-Version": "2024-06-10",
-    },
-    body: JSON.stringify({
-      model_id: params.model || "sonic-2",
-      transcript: params.request.input,
-      voice: { mode: "id", id: voiceId },
-      output_format: outputFormat,
-    }),
-    signal: params.signal
-      ? AbortSignal.any([params.signal, AbortSignal.timeout(45000)])
-      : AbortSignal.timeout(45000),
-  });
-
-  if (!upstreamRes.ok) {
-    const errText = await upstreamRes.text();
-    throw new UpstreamHttpError(
-      errText.slice(0, 400) || `Cartesia HTTP ${upstreamRes.status}`,
-      upstreamRes.status,
-      upstreamRes.status === 429 || upstreamRes.status >= 500
-    );
+  const experimentalControls: Record<string, unknown> = {};
+  if (typeof params.request.speed === "number") {
+    experimentalControls.speed =
+      params.request.speed >= 1.25
+        ? "fast"
+        : params.request.speed <= 0.8
+          ? "slow"
+          : "normal";
+  }
+  if (params.request.emotion?.trim()) {
+    experimentalControls.emotion = [params.request.emotion.trim()];
   }
 
-  const audioBuffer = Buffer.from(await upstreamRes.arrayBuffer());
-  if (audioBuffer.length === 0) {
-    throw new UpstreamHttpError("Cartesia returned empty audio.", 502, true);
+  const voiceObj: Record<string, unknown> = { mode: "id", id: voiceId };
+  if (Object.keys(experimentalControls).length > 0) {
+    voiceObj.__experimental_controls = experimentalControls;
   }
-  return {
-    audioBuffer,
-    contentType: AUDIO_FORMAT_MIME[format] || "audio/mpeg",
-    format,
-    voiceUsed: voiceId,
-  };
+
+  try {
+    const upstreamRes = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": params.apiKey,
+        "Cartesia-Version": "2024-06-10",
+      },
+      body: JSON.stringify({
+        model_id: params.model || "sonic-2",
+        transcript: params.request.input,
+        voice: voiceObj,
+        ...(params.request.language?.trim()
+          ? { language: params.request.language.trim().split(/[-_]/)[0].toLowerCase() }
+          : {}),
+        output_format: outputFormat,
+      }),
+      signal: params.signal
+        ? AbortSignal.any([params.signal, AbortSignal.timeout(45000)])
+        : AbortSignal.timeout(45000),
+    });
+
+    if (!upstreamRes.ok) {
+      const errText = await upstreamRes.text();
+      throw new UpstreamHttpError(
+        errText.slice(0, 400) || `Cartesia HTTP ${upstreamRes.status}`,
+        upstreamRes.status,
+        upstreamRes.status === 429 || upstreamRes.status >= 500
+      );
+    }
+
+    const audioBuffer = Buffer.from(await upstreamRes.arrayBuffer());
+    if (audioBuffer.length === 0) {
+      throw new UpstreamHttpError("Cartesia returned empty audio.", 502, true);
+    }
+    return {
+      audioBuffer,
+      contentType: AUDIO_FORMAT_MIME[format] || "audio/mpeg",
+      format,
+      voiceUsed: voiceId,
+    };
+  } finally {
+    if (tempClonedVoiceId) {
+      try {
+        const delUrl = (
+          await validateOutboundUrlWithDns(
+            `${base}/voices/${encodeURIComponent(tempClonedVoiceId)}`,
+            "provider base URL"
+          )
+        ).toString();
+        await fetch(delUrl, {
+          method: "DELETE",
+          headers: {
+            "X-API-Key": params.apiKey,
+            "Cartesia-Version": "2024-06-10",
+          },
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch {
+        // best-effort cleanup
+      }
+    }
+  }
 }
 
 async function invokeFishAudioTts(params: {
@@ -913,7 +1238,9 @@ async function invokeFishAudioTts(params: {
       ? "wav"
       : params.request.response_format === "pcm"
         ? "pcm"
-        : "mp3";
+        : params.request.response_format === "opus"
+          ? "opus"
+          : "mp3";
 
   const endpoint = (
     await validateOutboundUrlWithDns(`${base}/v1/tts`, "provider base URL")
@@ -924,7 +1251,29 @@ async function invokeFishAudioTts(params: {
     text: params.request.input,
     format,
   };
-  if (requestedVoice && !OPENAI_TO_GEMINI_VOICE[requestedVoice.toLowerCase()]) {
+  if (typeof params.request.sample_rate === "number") {
+    payload.sample_rate = Math.round(params.request.sample_rate);
+  }
+  if (params.request.voice_clone && params.request.reference_audio) {
+    const parsedAudio = stripBase64DataPrefix(params.request.reference_audio);
+    if (!parsedAudio.base64) {
+      throw new UpstreamHttpError(
+        "Voice cloning requires a valid base64 'reference_audio' payload.",
+        400,
+        false
+      );
+    }
+    payload.references = [
+      {
+        audio: parsedAudio.base64,
+        text: params.request.reference_text || "",
+      },
+    ];
+  } else if (
+    requestedVoice &&
+    requestedVoice.toLowerCase() !== "default" &&
+    !OPENAI_TO_GEMINI_VOICE[requestedVoice.toLowerCase()]
+  ) {
     payload.reference_id = requestedVoice;
   }
 
@@ -958,7 +1307,7 @@ async function invokeFishAudioTts(params: {
     audioBuffer,
     contentType: AUDIO_FORMAT_MIME[format] || "audio/mpeg",
     format,
-    voiceUsed: requestedVoice || "default",
+    voiceUsed: params.request.voice_clone ? "cloned-reference" : requestedVoice || "default",
   };
 }
 
@@ -974,22 +1323,37 @@ export async function executeGatewaySpeech(params: {
   const { comboName, candidates: rawCandidates } = await resolveTtsCandidates(
     params.userId,
     params.request.model,
-    params.request.provider
+    params.request.provider,
+    Boolean(params.request.voice_clone)
   );
 
-  const candidates = params.freeOnly
-    ? rawCandidates.filter((c) => isModelKnownFree(c.conn.provider, c.model))
-    : rawCandidates;
+  const candidates = (
+    params.freeOnly
+      ? rawCandidates.filter((c) => isModelKnownFree(c.conn.provider, c.model))
+      : rawCandidates
+  ).filter(
+    (c) => !params.request.voice_clone || VOICE_CLONING_PROVIDERS.has(c.conn.provider)
+  );
 
   if (candidates.length === 0) {
     const providerHint = params.request.provider?.trim();
+    const cloningUnsupportedOnExplicit =
+      Boolean(params.request.voice_clone) && rawCandidates.length > 0 && !params.freeOnly;
     throw new UpstreamHttpError(
-      params.freeOnly && rawCandidates.length > 0
-        ? `No free-tier TTS models matched for "${params.request.model}" (this API key is restricted to free models).`
-        : providerHint && providerHint.toLowerCase() !== "auto"
-          ? `No active TTS-compatible provider connection found matching provider "${providerHint}".`
-          : `No active TTS-compatible provider connection found for "${params.request.model}". Connect an Audio Provider (ElevenLabs, Deepgram, Cartesia, Fish Audio) or OpenAI/Gemini/Groq first.`,
-      params.freeOnly && rawCandidates.length > 0 ? 403 : 404,
+      cloningUnsupportedOnExplicit
+        ? `Provider "${providerHint || rawCandidates[0]?.conn.provider}" does not support zero-shot voice cloning. Use fish-audio, elevenlabs, cartesia, or a cloning-capable custom provider.`
+        : params.freeOnly && rawCandidates.length > 0
+          ? `No free-tier TTS models matched for "${params.request.model}" (this API key is restricted to free models).`
+          : params.request.voice_clone
+            ? `No active voice-cloning TTS provider connected (Fish Audio, ElevenLabs, Cartesia, or Custom).`
+            : providerHint && providerHint.toLowerCase() !== "auto"
+              ? `No active TTS-compatible provider connection found matching provider "${providerHint}".`
+              : `No active TTS-compatible provider connection found for "${params.request.model}". Connect an Audio Provider (ElevenLabs, Deepgram, Cartesia, Fish Audio) or OpenAI/Gemini/Groq first.`,
+      cloningUnsupportedOnExplicit
+        ? 400
+        : params.freeOnly && rawCandidates.length > 0
+          ? 403
+          : 404,
       false
     );
   }
@@ -1295,87 +1659,89 @@ async function recordTtsLog(params: {
   }
 }
 
-const OPENAI_VOICES = [
-  "alloy",
-  "echo",
-  "fable",
-  "onyx",
-  "nova",
-  "shimmer",
-  "coral",
-  "sage",
-  "ash",
-  "ballad",
-  "verse",
-];
-
-const GROQ_PLAYAI_VOICES = [
-  "Fritz-PlayAI",
-  "Arista-PlayAI",
-  "Atlas-PlayAI",
-  "Basil-PlayAI",
-  "Briggs-PlayAI",
-  "Calum-PlayAI",
-  "Celeste-PlayAI",
-  "Cheyenne-PlayAI",
-  "Chip-PlayAI",
-  "Cillian-PlayAI",
-  "Deedee-PlayAI",
-  "Gail-PlayAI",
-  "Indigo-PlayAI",
-  "Mason-PlayAI",
-  "Mikail-PlayAI",
-  "Mitch-PlayAI",
-  "Quinn-PlayAI",
-  "Thunder-PlayAI",
-];
-
-const DEEPGRAM_VOICES = [
-  "aura-2-thalia-en",
-  "aura-2-andromeda-en",
-  "aura-2-apollo-en",
-  "aura-2-aries-en",
-  "aura-2-asteria-en",
-  "aura-2-athena-en",
-  "aura-2-aurora-en",
-  "aura-2-draco-en",
-  "aura-2-hera-en",
-  "aura-2-hermes-en",
-  "aura-2-hyperion-en",
-  "aura-2-luna-en",
-  "aura-2-orion-en",
-  "aura-2-zeus-en",
-];
-
-const ELEVENLABS_DEFAULT_VOICES: Array<{
+interface CuratedVoiceMeta {
   id: string;
   name: string;
-  language?: string;
-}> = [
-  { id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel" },
-  { id: "EXAVITQu4vr4xnSDxMaL", name: "Bella" },
-  { id: "pNInz6obpgDQGcFmaJgB", name: "Adam" },
-  { id: "ErXwobaYiN019PkySvjV", name: "Antoni" },
-  { id: "VR6AewLTigWG4xSOukaG", name: "Arnold" },
-  { id: "MF3mGyEYCl7XYWbV9V6O", name: "Elli" },
-  { id: "TxGEqnHWrfWFTfGW9XjX", name: "Josh" },
-  { id: "onwK4e9ZLuTAKqWW03F9", name: "Daniel" },
+  gender: string;
+  language: string;
+  tags: string[];
+  description: string;
+  preview_url?: string;
+}
+
+const OPENAI_VOICES: CuratedVoiceMeta[] = [
+  { id: "alloy", name: "Alloy", gender: "Neutral", language: "multilingual", tags: ["balanced", "versatile"], description: "Balanced neutral voice suitable for general narration." },
+  { id: "echo", name: "Echo", gender: "Male", language: "multilingual", tags: ["warm", "conversational"], description: "Warm male voice for natural dialogue." },
+  { id: "fable", name: "Fable", gender: "Male", language: "multilingual", tags: ["storytelling", "expressive"], description: "Expressive narrative voice with British cadence." },
+  { id: "onyx", name: "Onyx", gender: "Male", language: "multilingual", tags: ["deep", "authoritative"], description: "Deep authoritative voice for documentaries and promos." },
+  { id: "nova", name: "Nova", gender: "Female", language: "multilingual", tags: ["bright", "friendly"], description: "Bright, energetic female voice." },
+  { id: "shimmer", name: "Shimmer", gender: "Female", language: "multilingual", tags: ["soft", "calm"], description: "Clear, gentle female voice for calm narration." },
+  { id: "coral", name: "Coral", gender: "Female", language: "multilingual", tags: ["natural", "warm"], description: "Natural conversational female voice." },
+  { id: "sage", name: "Sage", gender: "Female", language: "multilingual", tags: ["calm", "thoughtful"], description: "Measured, calm voice for tutorials." },
+  { id: "ash", name: "Ash", gender: "Male", language: "multilingual", tags: ["clear", "crisp"], description: "Crisp, clear male voice." },
+  { id: "ballad", name: "Ballad", gender: "Male", language: "multilingual", tags: ["melodic", "storytelling"], description: "Smooth storytelling voice." },
+  { id: "verse", name: "Verse", gender: "Male", language: "multilingual", tags: ["dynamic", "expressive"], description: "Dynamic expressive voice." },
 ];
 
-const CARTESIA_DEFAULT_VOICES: Array<{
-  id: string;
-  name: string;
-  language?: string;
-}> = [
-  { id: "a0e99841-438c-4a64-b679-ae501e7d6091", name: "Barbershop Man" },
-  { id: "79a125e8-cd45-4c13-8a67-188112f4dd22", name: "British Lady" },
-  { id: "694f9389-aac1-45b6-b726-9d9369183238", name: "Reflective Woman" },
-  { id: "b7d50908-b17c-442d-ad8d-810c63997ed9", name: "California Girl" },
+const GROQ_PLAYAI_VOICES: CuratedVoiceMeta[] = [
+  { id: "Fritz-PlayAI", name: "Fritz (PlayAI)", gender: "Male", language: "en-US", tags: ["fast", "conversational"], description: "Ultra-low-latency PlayAI conversational voice." },
+  { id: "Arista-PlayAI", name: "Arista (PlayAI)", gender: "Female", language: "en-US", tags: ["clear", "narration"], description: "Clear female PlayAI voice." },
+  { id: "Atlas-PlayAI", name: "Atlas (PlayAI)", gender: "Male", language: "en-US", tags: ["deep", "confident"], description: "Confident male PlayAI voice." },
+  { id: "Celeste-PlayAI", name: "Celeste (PlayAI)", gender: "Female", language: "en-US", tags: ["warm", "calm"], description: "Warm female PlayAI voice." },
+  { id: "Chip-PlayAI", name: "Chip (PlayAI)", gender: "Male", language: "en-US", tags: ["upbeat", "casual"], description: "Upbeat male PlayAI voice." },
+  { id: "Quinn-PlayAI", name: "Quinn (PlayAI)", gender: "Female", language: "en-US", tags: ["modern", "friendly"], description: "Friendly female PlayAI voice." },
 ];
 
-const FISH_DEFAULT_VOICES: Array<{ id: string; name: string }> = [
-  { id: "default", name: "Default Reference Voice" },
+const DEEPGRAM_VOICES: CuratedVoiceMeta[] = [
+  { id: "aura-2-thalia-en", name: "Thalia (Aura-2)", gender: "Female", language: "en-US", tags: ["natural", "fast"], description: "Deepgram Aura-2 clear, energetic female voice." },
+  { id: "aura-2-andromeda-en", name: "Andromeda (Aura-2)", gender: "Female", language: "en-US", tags: ["calm", "narration"], description: "Deepgram Aura-2 smooth narrative voice." },
+  { id: "aura-2-apollo-en", name: "Apollo (Aura-2)", gender: "Male", language: "en-US", tags: ["confident", "fast"], description: "Deepgram Aura-2 confident male voice." },
+  { id: "aura-2-aries-en", name: "Aries (Aura-2)", gender: "Male", language: "en-US", tags: ["warm", "conversational"], description: "Deepgram Aura-2 warm male voice." },
+  { id: "aura-2-asteria-en", name: "Asteria (Aura-2)", gender: "Female", language: "en-US", tags: ["bright", "assistant"], description: "Deepgram Aura-2 bright assistant voice." },
+  { id: "aura-2-athena-en", name: "Athena (Aura-2)", gender: "Female", language: "en-US", tags: ["professional", "clear"], description: "Deepgram Aura-2 professional female voice." },
+  { id: "aura-2-aurora-en", name: "Aurora (Aura-2)", gender: "Female", language: "en-US", tags: ["expressive", "warm"], description: "Deepgram Aura-2 expressive voice." },
+  { id: "aura-2-draco-en", name: "Draco (Aura-2)", gender: "Male", language: "en-GB", tags: ["deep", "storytelling"], description: "Deepgram Aura-2 deep British male voice." },
+  { id: "aura-2-luna-en", name: "Luna (Aura-2)", gender: "Female", language: "en-US", tags: ["soft", "calm"], description: "Deepgram Aura-2 calm female voice." },
+  { id: "aura-2-orion-en", name: "Orion (Aura-2)", gender: "Male", language: "en-US", tags: ["deep", "narration"], description: "Deepgram Aura-2 deep male voice." },
+  { id: "aura-2-zeus-en", name: "Zeus (Aura-2)", gender: "Male", language: "en-US", tags: ["authoritative", "deep"], description: "Deepgram Aura-2 authoritative male voice." },
 ];
+
+const ELEVENLABS_DEFAULT_VOICES: CuratedVoiceMeta[] = [
+  { id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel", gender: "Female", language: "multilingual", tags: ["calm", "narration", "multilingual"], description: "Calm, expressive voice suited for narration and audiobooks." },
+  { id: "EXAVITQu4vr4xnSDxMaL", name: "Bella", gender: "Female", language: "multilingual", tags: ["soft", "warm", "multilingual"], description: "Soft, warm voice ideal for storytelling." },
+  { id: "pNInz6obpgDQGcFmaJgB", name: "Adam", gender: "Male", language: "multilingual", tags: ["deep", "narration", "multilingual"], description: "Deep, resonant voice for YouTube & documentary narration." },
+  { id: "ErXwobaYiN019PkySvjV", name: "Antoni", gender: "Male", language: "multilingual", tags: ["well-rounded", "conversational"], description: "Well-rounded conversational male voice." },
+  { id: "VR6AewLTigWG4xSOukaG", name: "Arnold", gender: "Male", language: "multilingual", tags: ["crisp", "authoritative"], description: "Crisp, bold male voice." },
+  { id: "MF3mGyEYCl7XYWbV9V6O", name: "Elli", gender: "Female", language: "multilingual", tags: ["emotional", "youthful"], description: "Emotional, expressive youthful voice." },
+  { id: "TxGEqnHWrfWFTfGW9XjX", name: "Josh", gender: "Male", language: "multilingual", tags: ["deep", "casual"], description: "Young, deep casual male voice." },
+  { id: "onwK4e9ZLuTAKqWW03F9", name: "Daniel", gender: "Male", language: "multilingual", tags: ["news", "british", "authoritative"], description: "Authoritative British news presenter voice." },
+];
+
+const CARTESIA_DEFAULT_VOICES: CuratedVoiceMeta[] = [
+  { id: "a0e99841-438c-4a64-b679-ae501e7d6091", name: "Barbershop Man", gender: "Male", language: "en-US", tags: ["warm", "conversational"], description: "Cartesia Sonic warm male voice." },
+  { id: "79a125e8-cd45-4c13-8a67-188112f4dd22", name: "British Lady", gender: "Female", language: "en-GB", tags: ["calm", "narration"], description: "Cartesia Sonic refined British female voice." },
+  { id: "694f9389-aac1-45b6-b726-9d9369183238", name: "Reflective Woman", gender: "Female", language: "en-US", tags: ["calm", "storytelling"], description: "Cartesia Sonic calm reflective voice." },
+  { id: "b7d50908-b17c-442d-ad8d-810c63997ed9", name: "California Girl", gender: "Female", language: "en-US", tags: ["upbeat", "friendly"], description: "Cartesia Sonic upbeat conversational voice." },
+];
+
+const FISH_DEFAULT_VOICES: CuratedVoiceMeta[] = [
+  { id: "default", name: "Fish Multilingual Default", gender: "Neutral", language: "multilingual", tags: ["multilingual", "voice-clone", "bn-BD"], description: "Fish Audio Speech-1.6 multilingual voice with instant zero-shot cloning." },
+];
+
+const GEMINI_VOICE_GENDER_MAP: Record<string, string> = {
+  Kore: "Female",
+  Aoede: "Female",
+  Leda: "Female",
+  Zephyr: "Female",
+  Callirrhoe: "Female",
+  Autonoe: "Female",
+  Despina: "Female",
+  Erinome: "Female",
+  Laomedeia: "Female",
+  Pulcherrima: "Female",
+  Vindemiatrix: "Female",
+  Sulafat: "Female",
+};
 
 const TTS_CAPABLE_NON_AUDIO_PROVIDERS = new Set([
   "openai",
@@ -1394,7 +1760,7 @@ export function isTtsCapableProvider(providerId: string): boolean {
 async function fetchLiveElevenLabsVoices(
   conn: typeof providerConnections.$inferSelect,
   apiKey: string
-): Promise<Array<{ id: string; name: string; language?: string }> | null> {
+): Promise<CuratedVoiceMeta[] | null> {
   try {
     const spec = getProviderSpec(conn.provider);
     const base = (conn.baseUrl || spec.defaultBaseUrl).replace(/\/+$/, "");
@@ -1408,17 +1774,39 @@ async function fetchLiveElevenLabsVoices(
     });
     if (!res.ok) return null;
     const data = (await res.json()) as {
-      voices?: Array<{ voice_id?: string; name?: string; labels?: Record<string, string> }>;
+      voices?: Array<{
+        voice_id?: string;
+        name?: string;
+        preview_url?: string;
+        description?: string;
+        labels?: Record<string, string>;
+      }>;
     };
     if (!Array.isArray(data?.voices) || data.voices.length === 0) return null;
     return data.voices
       .filter((v) => typeof v.voice_id === "string" && v.voice_id.trim())
       .slice(0, 50)
-      .map((v) => ({
-        id: String(v.voice_id).trim(),
-        name: (typeof v.name === "string" && v.name.trim()) || String(v.voice_id),
-        language: v.labels?.language || undefined,
-      }));
+      .map((v) => {
+        const labels = v.labels || {};
+        const rawGender = labels.gender || "";
+        const gender = rawGender
+          ? rawGender.charAt(0).toUpperCase() + rawGender.slice(1).toLowerCase()
+          : "Neutral";
+        const tags = [labels.use_case, labels.accent, labels.age, "multilingual"]
+          .filter((t): t is string => typeof t === "string" && Boolean(t.trim()));
+        return {
+          id: String(v.voice_id).trim(),
+          name: (typeof v.name === "string" && v.name.trim()) || String(v.voice_id),
+          language: labels.language || "multilingual",
+          gender,
+          preview_url: typeof v.preview_url === "string" ? v.preview_url : "",
+          tags: tags.length > 0 ? tags : ["narration"],
+          description:
+            (typeof v.description === "string" && v.description.trim()) ||
+            labels.description ||
+            "ElevenLabs studio voice",
+        };
+      });
   } catch {
     return null;
   }
@@ -1427,7 +1815,7 @@ async function fetchLiveElevenLabsVoices(
 async function fetchLiveCartesiaVoices(
   conn: typeof providerConnections.$inferSelect,
   apiKey: string
-): Promise<Array<{ id: string; name: string; language?: string }> | null> {
+): Promise<CuratedVoiceMeta[] | null> {
   try {
     const spec = getProviderSpec(conn.provider);
     const base = (conn.baseUrl || spec.defaultBaseUrl).replace(/\/+$/, "");
@@ -1444,8 +1832,8 @@ async function fetchLiveCartesiaVoices(
     });
     if (!res.ok) return null;
     const raw = (await res.json()) as
-      | Array<{ id?: string; name?: string; language?: string }>
-      | { data?: Array<{ id?: string; name?: string; language?: string }> };
+      | Array<{ id?: string; name?: string; language?: string; description?: string; gender?: string }>
+      | { data?: Array<{ id?: string; name?: string; language?: string; description?: string; gender?: string }> };
     const list = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : null;
     if (!list || list.length === 0) return null;
     return list
@@ -1454,7 +1842,13 @@ async function fetchLiveCartesiaVoices(
       .map((v) => ({
         id: String(v.id).trim(),
         name: (typeof v.name === "string" && v.name.trim()) || String(v.id),
-        language: typeof v.language === "string" ? v.language : undefined,
+        language: typeof v.language === "string" && v.language ? v.language : "en-US",
+        gender: typeof v.gender === "string" && v.gender ? v.gender : "Neutral",
+        preview_url: "",
+        tags: ["sonic", "low-latency"],
+        description:
+          (typeof v.description === "string" && v.description.trim()) ||
+          "Cartesia Sonic voice",
       }));
   } catch {
     return null;
@@ -1505,23 +1899,28 @@ export async function listGatewayVoices(params: {
     const keys = decryptConnectionAllKeys(conn);
     const firstKey = keys[0] || "";
 
+    const pushMeta = (v: CuratedVoiceMeta) => {
+      results.push({
+        id: v.id,
+        voice_id: v.id,
+        name: v.name,
+        provider: prefix,
+        connection_id: conn.id,
+        connection_name: conn.name,
+        model: resolvedModel,
+        language: v.language,
+        gender: v.gender,
+        preview_url: v.preview_url || "",
+        tags: v.tags,
+        description: v.description,
+      });
+    };
+
     if (conn.provider === "elevenlabs") {
       const live = firstKey
         ? await fetchLiveElevenLabsVoices(conn, firstKey)
         : null;
-      const list = live || ELEVENLABS_DEFAULT_VOICES;
-      for (const v of list) {
-        results.push({
-          id: v.id,
-          voice_id: v.id,
-          name: v.name,
-          provider: prefix,
-          connection_id: conn.id,
-          connection_name: conn.name,
-          model: resolvedModel,
-          ...(v.language ? { language: v.language } : {}),
-        });
-      }
+      (live || ELEVENLABS_DEFAULT_VOICES).forEach(pushMeta);
       continue;
     }
 
@@ -1529,95 +1928,40 @@ export async function listGatewayVoices(params: {
       const live = firstKey
         ? await fetchLiveCartesiaVoices(conn, firstKey)
         : null;
-      const list = live || CARTESIA_DEFAULT_VOICES;
-      for (const v of list) {
-        results.push({
-          id: v.id,
-          voice_id: v.id,
-          name: v.name,
-          provider: prefix,
-          connection_id: conn.id,
-          connection_name: conn.name,
-          model: resolvedModel,
-          ...(v.language ? { language: v.language } : {}),
-        });
-      }
+      (live || CARTESIA_DEFAULT_VOICES).forEach(pushMeta);
       continue;
     }
 
     if (conn.provider === "deepgram") {
-      for (const v of DEEPGRAM_VOICES) {
-        results.push({
-          id: v,
-          voice_id: v,
-          name: v,
-          provider: prefix,
-          connection_id: conn.id,
-          connection_name: conn.name,
-          model: resolvedModel,
-          language: "en",
-        });
-      }
+      DEEPGRAM_VOICES.forEach(pushMeta);
       continue;
     }
 
     if (conn.provider === "fish-audio") {
-      for (const v of FISH_DEFAULT_VOICES) {
-        results.push({
-          id: v.id,
-          voice_id: v.id,
-          name: v.name,
-          provider: prefix,
-          connection_id: conn.id,
-          connection_name: conn.name,
-          model: resolvedModel,
-        });
-      }
+      FISH_DEFAULT_VOICES.forEach(pushMeta);
       continue;
     }
 
     if (conn.provider === "gemini") {
       for (const v of GEMINI_PREBUILT_VOICES) {
-        results.push({
+        pushMeta({
           id: v,
-          voice_id: v,
           name: v,
-          provider: prefix,
-          connection_id: conn.id,
-          connection_name: conn.name,
-          model: resolvedModel,
+          language: "multilingual",
+          gender: GEMINI_VOICE_GENDER_MAP[v] || "Male",
+          tags: ["multilingual", "expressive", "bn-BD"],
+          description: `Gemini prebuilt voice (${v}) supporting multilingual & Bengali speech.`,
         });
       }
       continue;
     }
 
     if (conn.provider === "groq") {
-      for (const v of GROQ_PLAYAI_VOICES) {
-        results.push({
-          id: v,
-          voice_id: v,
-          name: v,
-          provider: prefix,
-          connection_id: conn.id,
-          connection_name: conn.name,
-          model: resolvedModel,
-        });
-      }
+      GROQ_PLAYAI_VOICES.forEach(pushMeta);
       continue;
     }
 
-    // openai / custom OpenAI-compatible TTS
-    for (const v of OPENAI_VOICES) {
-      results.push({
-        id: v,
-        voice_id: v,
-        name: v,
-        provider: prefix,
-        connection_id: conn.id,
-        connection_name: conn.name,
-        model: resolvedModel,
-      });
-    }
+    OPENAI_VOICES.forEach(pushMeta);
   }
 
   return results;

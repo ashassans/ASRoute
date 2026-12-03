@@ -77,13 +77,30 @@ function isTrustedControlPlaneOrigin(origin: string | undefined, req: Request): 
   }
 }
 
-app.use(
-  "/v1",
-  cors({
-    origin: true,
-    credentials: false,
-  })
-);
+const gatewayCors = cors({
+  origin: true,
+  credentials: false,
+  methods: ["GET", "POST", "OPTIONS"],
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+    "x-api-key",
+    "X-API-Key",
+    "X-Requested-With",
+  ],
+});
+
+const ROOT_GATEWAY_PATHS = new Set([
+  "/providers",
+  "/models",
+  "/voices",
+  "/tts",
+  "/text",
+  "/audio/speech",
+]);
+
+app.use("/v1", gatewayCors);
+app.use(Array.from(ROOT_GATEWAY_PATHS), gatewayCors);
 
 const apiCors = cors<Request>((req, callback) => {
   const origin = req.header("origin");
@@ -121,10 +138,36 @@ app.all("/api/auth/*", async (req: Request, res: Response) => {
   }
 });
 
-app.use(express.json({ limit: "4mb" }));
+app.use(express.json({ limit: "20mb" }));
+app.use(
+  (
+    err: unknown,
+    _req: Request,
+    res: Response,
+    next: NextFunction
+  ) => {
+    if (
+      err instanceof SyntaxError &&
+      "status" in err &&
+      err.status === 400
+    ) {
+      return res.status(400).json({
+        error: "Invalid JSON request body.",
+        message: "Invalid JSON request body.",
+      });
+    }
+    return next(err);
+  }
+);
 
-// Unified AI Gateway Endpoints (/v1/*)
+// Unified AI Gateway Endpoints (/v1/* and root aliases for mobile SDKs)
 app.use("/v1", gatewayRouter);
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (ROOT_GATEWAY_PATHS.has(req.path)) {
+    return gatewayRouter(req, res, next);
+  }
+  return next();
+});
 
 // Dashboard Control-Plane REST APIs (/api/*)
 app.use("/api/keys", keysRouter);
@@ -207,7 +250,11 @@ export class ErrorOverlay {}
     const distDir = path.resolve(process.cwd(), "dist");
     app.use(express.static(distDir));
     app.get("*", (req: Request, res: Response, next: NextFunction) => {
-      if (req.path.startsWith("/api/") || req.path.startsWith("/v1/")) {
+      if (
+        req.path.startsWith("/api/") ||
+        req.path.startsWith("/v1/") ||
+        ROOT_GATEWAY_PATHS.has(req.path)
+      ) {
         return next();
       }
       return res.sendFile(path.join(distDir, "index.html"));

@@ -9,12 +9,14 @@ import {
 } from "../../db/schema.ts";
 import {
   getConnectionPrefix,
+  getModelSpec,
   getProviderSpec,
-  isModelKnownFree,
   isAudioProvider,
+  isModelKnownFree,
   isNonLlmProvider,
   isSearchProvider,
   PROVIDER_CATALOG,
+  READY_MADE_PROVIDER_PRESETS,
 } from "../../shared/catalog.ts";
 import { hashGatewayApiKey } from "../crypto.ts";
 import {
@@ -156,9 +158,113 @@ async function authenticateGatewayKey(req: Request) {
   return { ...keyRow, usedTokensToday: usedToday, usedCostMonth: usedMonth };
 }
 
+const CLONING_PROVIDER_SET = new Set([
+  "fish-audio",
+  "elevenlabs",
+  "cartesia",
+  "custom",
+]);
+
+const BUILTIN_TTS_MODELS_BY_PROVIDER: Record<
+  string,
+  Array<{ id: string; name: string; description: string }>
+> = {
+  openai: [
+    {
+      id: "gpt-4o-mini-tts",
+      name: "GPT-4o Mini TTS",
+      description: "Steerable OpenAI neural text-to-speech with custom style instructions.",
+    },
+    {
+      id: "tts-1",
+      name: "OpenAI TTS-1",
+      description: "Low-latency OpenAI speech synthesis model.",
+    },
+    {
+      id: "tts-1-hd",
+      name: "OpenAI TTS-1 HD",
+      description: "High-definition OpenAI speech synthesis model.",
+    },
+  ],
+  gemini: [
+    {
+      id: "gemini-3.8-flash-lite-tts",
+      name: "Gemini Flash Lite TTS",
+      description: "Multilingual Gemini speech model with Bengali & style prompt support.",
+    },
+  ],
+  groq: [
+    {
+      id: "playai-tts",
+      name: "Groq PlayAI TTS",
+      description: "Ultra-fast Groq PlayAI voice synthesis.",
+    },
+  ],
+};
+
+function getTtsSupportedParamsForProvider(providerId: string): string[] {
+  const base = ["speed", "language", "output_format", "sample_rate"];
+  if (providerId === "elevenlabs") {
+    return [
+      ...base,
+      "stability",
+      "similarity_boost",
+      "style",
+      "voice_clone",
+      "reference_audio",
+    ];
+  }
+  if (providerId === "cartesia") {
+    return [...base, "emotion", "voice_clone", "reference_audio"];
+  }
+  if (providerId === "fish-audio" || providerId === "custom") {
+    return [
+      ...base,
+      "emotion",
+      "pitch",
+      "style",
+      "voice_clone",
+      "reference_audio",
+    ];
+  }
+  return [...base, "style", "pitch", "emotion"];
+}
+
+function getTtsOutputFormatsForProvider(providerId: string): string[] {
+  if (providerId === "elevenlabs") return ["mp3", "ogg", "opus", "pcm"];
+  if (providerId === "deepgram" || providerId === "cartesia") {
+    return ["mp3", "wav", "pcm"];
+  }
+  if (providerId === "gemini") return ["wav", "pcm"];
+  return ["mp3", "wav", "ogg", "aac", "opus", "flac", "pcm"];
+}
+
+function isTtsModelIdentifier(providerId: string, modelId: string): boolean {
+  if (isAudioProvider(providerId)) return true;
+  const lower = modelId.toLowerCase();
+  return (
+    lower.includes("tts") ||
+    lower.includes("speech") ||
+    lower.includes("playai") ||
+    lower.includes("orpheus") ||
+    lower.startsWith("eleven_") ||
+    lower.startsWith("aura-") ||
+    lower.startsWith("sonic")
+  );
+}
+
 gatewayRouter.get("/models", async (req: Request, res: Response) => {
   try {
     const keyRow = await authenticateGatewayKey(req);
+    const typeFilter =
+      typeof req.query.type === "string"
+        ? req.query.type.trim().toLowerCase()
+        : "";
+    const providerFilter =
+      typeof req.query.provider === "string"
+        ? req.query.provider.trim().toLowerCase()
+        : "";
+
     const [userCombos, userConns] = await Promise.all([
       db
         .select()
@@ -175,15 +281,63 @@ gatewayRouter.get("/models", async (req: Request, res: Response) => {
         ),
     ]);
 
-    const seenIds = new Set<string>();
-    const models: Array<{
+    const seenOpenAiIds = new Set<string>();
+    const openAiData: Array<{
       id: string;
       object: string;
       created: number;
       owned_by: string;
     }> = [];
 
-    const hasActiveLlm = userConns.some((c) => !isNonLlmProvider(c.provider));
+    const seenAppModelKeys = new Set<string>();
+    const appModels: Array<{
+      id: string;
+      provider: string;
+      name: string;
+      type: "tts" | "text";
+      description: string;
+      supported_parameters: string[];
+      output_formats: string[];
+      supports_voice_clone?: boolean;
+      object: string;
+      created: number;
+      owned_by: string;
+    }> = [];
+
+    const pushAppModel = (entry: {
+      id: string;
+      provider: string;
+      name: string;
+      type: "tts" | "text";
+      description: string;
+      supported_parameters: string[];
+      output_formats: string[];
+      supports_voice_clone?: boolean;
+      created: number;
+    }) => {
+      if (typeFilter && entry.type !== typeFilter) return;
+      if (
+        providerFilter &&
+        providerFilter !== "auto" &&
+        entry.provider.toLowerCase() !== providerFilter
+      ) {
+        return;
+      }
+      const dedupeKey = `${entry.type}:${entry.provider.toLowerCase()}:${entry.id}`;
+      if (seenAppModelKeys.has(dedupeKey)) return;
+      seenAppModelKeys.add(dedupeKey);
+      appModels.push({
+        ...entry,
+        object: "model",
+        owned_by: entry.provider,
+      });
+    };
+
+    const hasActiveLlm = userConns.some(
+      (c) =>
+        !isNonLlmProvider(c.provider) &&
+        (decryptConnectionAllKeys(c).length > 0 || c.useServerKey)
+    );
     const allowedNormalized = (keyRow.allowedCombo || "*")
       .trim()
       .replace(/^(as-router-combo|as-router|combo)\//i, "")
@@ -192,62 +346,180 @@ gatewayRouter.get("/models", async (req: Request, res: Response) => {
       hasActiveLlm &&
       (allowedNormalized === "*" || allowedNormalized === "auto")
     ) {
-      seenIds.add("auto");
-      models.push({
+      seenOpenAiIds.add("auto");
+      openAiData.push({
         id: "auto",
         object: "model",
         created: 1735689600,
         owned_by: "as-router",
+      });
+      pushAppModel({
+        id: "auto",
+        provider: "as-router",
+        name: "Smart Auto Router",
+        type: "text",
+        description: "Automatically selects your best active AI text model.",
+        supported_parameters: ["temperature", "max_tokens", "system_prompt", "stream"],
+        output_formats: ["text", "json"],
+        created: 1735689600,
       });
     }
     if (
       hasActiveLlm &&
       (allowedNormalized === "*" || allowedNormalized === "claude")
     ) {
-      seenIds.add("claude");
-      models.push({
+      seenOpenAiIds.add("claude");
+      openAiData.push({
         id: "claude",
         object: "model",
         created: 1735689600,
         owned_by: "as-router",
       });
+      pushAppModel({
+        id: "claude",
+        provider: "as-router",
+        name: "Best Flagship Auto (Claude Mode)",
+        type: "text",
+        description: "Routes to the highest-ranked flagship model across your providers.",
+        supported_parameters: ["temperature", "max_tokens", "system_prompt", "stream"],
+        output_formats: ["text", "json"],
+        created: 1735689600,
+      });
     }
 
     for (const c of userCombos) {
       if (keyRow.freeOnly && !c.freeOnly) continue;
-      if (!seenIds.has(c.name)) {
-        seenIds.add(c.name);
-        models.push({
+      if (!seenOpenAiIds.has(c.name)) {
+        seenOpenAiIds.add(c.name);
+        openAiData.push({
           id: c.name,
           object: "model",
           created: Math.floor(c.createdAt.getTime() / 1000),
           owned_by: "as-router-combo",
         });
       }
+      pushAppModel({
+        id: c.name,
+        provider: "as-router-combo",
+        name: c.name,
+        type: "text",
+        description: `Custom fallback combo (${c.strategy})`,
+        supported_parameters: ["temperature", "max_tokens", "system_prompt", "stream"],
+        output_formats: ["text", "json"],
+        created: Math.floor(c.createdAt.getTime() / 1000),
+      });
     }
 
     for (const conn of userConns) {
       if (isSearchProvider(conn.provider)) continue;
-      if (isAudioProvider(conn.provider)) continue;
+      if (decryptConnectionAllKeys(conn).length === 0 && !conn.useServerKey) {
+        continue;
+      }
+
       const prefix = getConnectionPrefix(conn);
-      const connModels = Array.from(
+      const spec = getProviderSpec(conn.provider);
+      const created = Math.floor(conn.createdAt.getTime() / 1000);
+      const savedList = [
+        ...(conn.defaultModel ? [conn.defaultModel] : []),
+        ...parseAvailableModels(conn.availableModels),
+      ];
+
+      if (isAudioProvider(conn.provider)) {
+        const audioModelIds = Array.from(
+          new Set([...savedList, ...spec.models.map((m) => m.id)])
+        );
+        for (const m of audioModelIds) {
+          if (keyRow.freeOnly && !isModelKnownFree(conn.provider, m)) continue;
+          const mSpec = getModelSpec(conn.provider, m);
+          const modelKey = `${prefix}/${m}`;
+          if (!seenOpenAiIds.has(modelKey)) {
+            seenOpenAiIds.add(modelKey);
+            openAiData.push({
+              id: modelKey,
+              object: "model",
+              created,
+              owned_by: prefix,
+            });
+          }
+          pushAppModel({
+            id: m,
+            provider: prefix,
+            name: mSpec?.label || m,
+            type: "tts",
+            description: `${spec.label} text-to-speech synthesis (${m})`,
+            supported_parameters: getTtsSupportedParamsForProvider(conn.provider),
+            output_formats: getTtsOutputFormatsForProvider(conn.provider),
+            supports_voice_clone: CLONING_PROVIDER_SET.has(conn.provider),
+            created,
+          });
+        }
+        continue;
+      }
+
+      // LLM connections: emit text models + any TTS models (built-in or saved)
+      const llmCandidates = Array.from(
         new Set([
-          ...(conn.defaultModel ? [conn.defaultModel] : []),
-          ...parseAvailableModels(conn.availableModels),
+          ...savedList,
+          ...(savedList.length === 0 ? spec.models.map((m) => m.id) : []),
         ])
       );
-      for (const m of connModels) {
+      for (const m of llmCandidates) {
         if (keyRow.freeOnly && !isModelKnownFree(conn.provider, m)) continue;
+        const mSpec = getModelSpec(conn.provider, m);
+        const isTts = isTtsModelIdentifier(conn.provider, m);
         const modelKey = `${prefix}/${m}`;
-        if (!seenIds.has(modelKey)) {
-          seenIds.add(modelKey);
-          models.push({
+        if (!seenOpenAiIds.has(modelKey)) {
+          seenOpenAiIds.add(modelKey);
+          openAiData.push({
             id: modelKey,
             object: "model",
-            created: Math.floor(conn.createdAt.getTime() / 1000),
+            created,
             owned_by: prefix,
           });
         }
+        pushAppModel({
+          id: m,
+          provider: prefix,
+          name: mSpec?.label || m,
+          type: isTts ? "tts" : "text",
+          description: isTts
+            ? `${spec.label} speech synthesis (${m})`
+            : `${spec.label} AI text & script model (${m})`,
+          supported_parameters: isTts
+            ? getTtsSupportedParamsForProvider(conn.provider)
+            : ["temperature", "max_tokens", "system_prompt", "top_p", "stream"],
+          output_formats: isTts
+            ? getTtsOutputFormatsForProvider(conn.provider)
+            : ["text", "json"],
+          ...(isTts ? { supports_voice_clone: CLONING_PROVIDER_SET.has(conn.provider) } : {}),
+          created,
+        });
+      }
+
+      const builtinTts = BUILTIN_TTS_MODELS_BY_PROVIDER[conn.provider] || [];
+      for (const bm of builtinTts) {
+        if (keyRow.freeOnly && !isModelKnownFree(conn.provider, bm.id)) continue;
+        const modelKey = `${prefix}/${bm.id}`;
+        if (!seenOpenAiIds.has(modelKey)) {
+          seenOpenAiIds.add(modelKey);
+          openAiData.push({
+            id: modelKey,
+            object: "model",
+            created,
+            owned_by: prefix,
+          });
+        }
+        pushAppModel({
+          id: bm.id,
+          provider: prefix,
+          name: bm.name,
+          type: "tts",
+          description: bm.description,
+          supported_parameters: getTtsSupportedParamsForProvider(conn.provider),
+          output_formats: getTtsOutputFormatsForProvider(conn.provider),
+          supports_voice_clone: false,
+          created,
+        });
       }
     }
 
@@ -256,9 +528,9 @@ gatewayRouter.get("/models", async (req: Request, res: Response) => {
       for (const m of p.models) {
         if (keyRow.freeOnly && !isModelKnownFree(p.id, m.id)) continue;
         const modelKey = `${p.id}/${m.id}`;
-        if (!seenIds.has(modelKey)) {
-          seenIds.add(modelKey);
-          models.push({
+        if (!seenOpenAiIds.has(modelKey)) {
+          seenOpenAiIds.add(modelKey);
+          openAiData.push({
             id: modelKey,
             object: "model",
             created: 1735689600,
@@ -268,11 +540,15 @@ gatewayRouter.get("/models", async (req: Request, res: Response) => {
       }
     }
 
-    return res.json({ object: "list", data: models });
+    return res.json({
+      object: "list",
+      models: appModels,
+      data: openAiData,
+    });
   } catch (err: unknown) {
     const status = err instanceof UpstreamHttpError ? err.statusCode : 401;
     const message = err instanceof Error ? err.message : "Unauthorized";
-    return res.status(status).json({ error: { message, type: "auth_error" } });
+    return res.status(status).json({ error: message, message, type: "auth_error" });
   }
 });
 
@@ -286,18 +562,18 @@ gatewayRouter.get("/providers", async (req: Request, res: Response) => {
 
     let normalizedKind: "all" | "llm" | "search" | "audio" = "all";
     if (rawKind && rawKind !== "all") {
-      if (rawKind === "llm" || rawKind === "chat") {
+      if (rawKind === "llm" || rawKind === "chat" || rawKind === "text") {
         normalizedKind = "llm";
       } else if (rawKind === "search") {
         normalizedKind = "search";
       } else if (rawKind === "audio" || rawKind === "tts" || rawKind === "voice") {
         normalizedKind = "audio";
       } else {
+        const msg = `Unsupported kind "${rawKind}". Expected one of: llm, text, search, audio, tts, all.`;
         return res.status(400).json({
-          error: {
-            message: `Unsupported kind "${rawKind}". Expected one of: llm, search, audio, tts, all.`,
-            type: "invalid_request_error",
-          },
+          error: msg,
+          message: msg,
+          type: "invalid_request_error",
         });
       }
     }
@@ -316,12 +592,15 @@ gatewayRouter.get("/providers", async (req: Request, res: Response) => {
       .filter((conn) => decryptConnectionAllKeys(conn).length > 0 || conn.useServerKey)
       .map((conn) => {
         const spec = getProviderSpec(conn.provider);
+        const prefix = getConnectionPrefix(conn);
+        const preset = READY_MADE_PROVIDER_PRESETS.find(
+          (p) => p.key === prefix || p.id === conn.provider
+        );
         const kind: "llm" | "search" | "audio" = isSearchProvider(conn.provider)
           ? "search"
           : isAudioProvider(conn.provider)
             ? "audio"
             : "llm";
-        const prefix = getConnectionPrefix(conn);
         const rawModels = Array.from(
           new Set([
             ...(conn.defaultModel ? [conn.defaultModel] : []),
@@ -337,14 +616,20 @@ gatewayRouter.get("/providers", async (req: Request, res: Response) => {
           connection_id: conn.id,
           provider: conn.provider,
           prefix,
-          name: conn.name,
+          name: conn.name || spec.label,
           label: spec.label,
+          description:
+            preset?.tagline ||
+            `${spec.label} — ${kind === "audio" ? "Text-to-Speech synthesis" : kind === "search" ? "Web search & extraction" : "AI text & speech gateway"}`,
+          status: "active",
           kind,
           default_model: conn.defaultModel || spec.models[0]?.id || null,
           models,
           capabilities: {
             chat: kind === "llm",
+            text: kind === "llm",
             tts: isTtsCapableProvider(conn.provider),
+            voice_clone: CLONING_PROVIDER_SET.has(conn.provider),
             search: kind === "search",
           },
           circuit_status: conn.circuitStatus,
@@ -362,17 +647,16 @@ gatewayRouter.get("/providers", async (req: Request, res: Response) => {
 
     return res.json({
       object: "list",
-      data: providers,
       providers,
+      data: providers,
     });
   } catch (err: unknown) {
     const status = err instanceof UpstreamHttpError ? err.statusCode : 401;
     const message = err instanceof Error ? err.message : "Unauthorized";
     return res.status(status).json({
-      error: {
-        message,
-        type: status === 401 ? "auth_error" : "gateway_error",
-      },
+      error: message,
+      message,
+      type: status === 401 ? "auth_error" : "gateway_error",
     });
   }
 });
@@ -567,6 +851,7 @@ gatewayRouter.post("/text", async (req: Request, res: Response) => {
       stream?: unknown;
       temperature?: unknown;
       max_tokens?: unknown;
+      max_output_tokens?: unknown;
       top_p?: unknown;
       stop?: unknown;
     };
@@ -580,11 +865,11 @@ gatewayRouter.post("/text", async (req: Request, res: Response) => {
             ? body.text
             : "";
     if (!rawPrompt.trim()) {
+      const msg = "Request must include a non-empty 'prompt' string.";
       return res.status(400).json({
-        error: {
-          message: "Request must include a non-empty 'prompt' string.",
-          type: "invalid_request_error",
-        },
+        error: msg,
+        message: msg,
+        type: "invalid_request_error",
       });
     }
 
@@ -609,6 +894,8 @@ gatewayRouter.post("/text", async (req: Request, res: Response) => {
     if (
       requestedProvider &&
       requestedProvider.toLowerCase() !== "auto" &&
+      requestedProvider.toLowerCase() !== "as-router" &&
+      requestedProvider.toLowerCase() !== "as-router-combo" &&
       !requestedModel.includes("/")
     ) {
       const providerLower = requestedProvider.toLowerCase();
@@ -632,11 +919,11 @@ gatewayRouter.post("/text", async (req: Request, res: Response) => {
               c.name.trim().toLowerCase() === providerLower)
         );
         if (!matchedConn) {
+          const msg = `No active LLM connection found matching provider "${requestedProvider}".`;
           return res.status(404).json({
-            error: {
-              message: `No active LLM connection found matching provider "${requestedProvider}".`,
-              type: "invalid_request_error",
-            },
+            error: msg,
+            message: msg,
+            type: "invalid_request_error",
           });
         }
         const spec = getProviderSpec(matchedConn.provider);
@@ -656,11 +943,11 @@ gatewayRouter.post("/text", async (req: Request, res: Response) => {
         requestedModel
       ))
     ) {
+      const msg = `This API key is scoped exclusively to combo "${keyRow.allowedCombo}".`;
       return res.status(403).json({
-        error: {
-          message: `This API key is scoped exclusively to combo "${keyRow.allowedCombo}".`,
-          type: "permission_error",
-        },
+        error: msg,
+        message: msg,
+        type: "permission_error",
       });
     }
 
@@ -670,14 +957,19 @@ gatewayRouter.post("/text", async (req: Request, res: Response) => {
     }
     messages.push({ role: "user", content: rawPrompt });
 
+    const rawMaxTokens = body.max_tokens ?? body.max_output_tokens;
+    const parsedMaxTokens =
+      typeof rawMaxTokens === "number" && Number.isFinite(rawMaxTokens)
+        ? Math.max(1, Math.floor(rawMaxTokens))
+        : undefined;
+
     const requestPayload: NormalizedCompletionRequest = {
       model: requestedModel,
       messages,
       stream: Boolean(body.stream),
       temperature:
         typeof body.temperature === "number" ? body.temperature : undefined,
-      max_tokens:
-        typeof body.max_tokens === "number" ? body.max_tokens : undefined,
+      max_tokens: parsedMaxTokens,
       top_p: typeof body.top_p === "number" ? body.top_p : undefined,
       stop:
         typeof body.stop === "string" || Array.isArray(body.stop)
@@ -756,7 +1048,7 @@ gatewayRouter.post("/text", async (req: Request, res: Response) => {
             streamErr instanceof Error
               ? streamErr.message
               : "Gateway stream error";
-          res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`);
+          res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
           res.write("data: [DONE]\n\n");
         }
         return res.end();
@@ -800,19 +1092,18 @@ gatewayRouter.post("/text", async (req: Request, res: Response) => {
     const status = err instanceof UpstreamHttpError ? err.statusCode : 500;
     const message = err instanceof Error ? err.message : "Text gateway failure";
     return res.status(status).json({
-      error: {
-        message,
-        type:
-          status === 401
-            ? "auth_error"
-            : status === 403
-              ? "permission_error"
-              : status === 429
-                ? "rate_limit_error"
-                : status === 400 || status === 404
-                  ? "invalid_request_error"
-                  : "gateway_error",
-      },
+      error: message,
+      message,
+      type:
+        status === 401
+          ? "auth_error"
+          : status === 403
+            ? "permission_error"
+            : status === 429
+              ? "rate_limit_error"
+              : status === 400 || status === 404
+                ? "invalid_request_error"
+                : "gateway_error",
     });
   }
 });
@@ -2496,11 +2787,23 @@ gatewayRouter.post("/extract", async (req: Request, res: Response) => {
 const ALLOWED_TTS_FORMATS = new Set<TtsAudioFormat>([
   "mp3",
   "opus",
+  "ogg",
   "aac",
   "flac",
   "wav",
   "pcm",
 ]);
+
+function parseOptionalBoundedNumber(
+  val: unknown,
+  min: number,
+  max: number
+): number | undefined | null {
+  if (val === undefined || val === null || val === "") return undefined;
+  const parsed = Number(val);
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) return null;
+  return parsed;
+}
 
 async function handleAudioSpeech(req: Request, res: Response) {
   try {
@@ -2511,11 +2814,25 @@ async function handleAudioSpeech(req: Request, res: Response) {
       input?: unknown;
       text?: unknown;
       voice?: unknown;
+      speaker?: unknown;
       response_format?: unknown;
+      output_format?: unknown;
       format?: unknown;
       speed?: unknown;
-      instructions?: unknown;
+      stability?: unknown;
+      similarity_boost?: unknown;
+      similarity?: unknown;
       style?: unknown;
+      pitch?: unknown;
+      language?: unknown;
+      emotion?: unknown;
+      sample_rate?: unknown;
+      instructions?: unknown;
+      voice_clone?: unknown;
+      reference_audio?: unknown;
+      reference_text?: unknown;
+      return_base64?: unknown;
+      output_type?: unknown;
     };
 
     const rawInput =
@@ -2526,19 +2843,19 @@ async function handleAudioSpeech(req: Request, res: Response) {
           : "";
     const trimmedInput = rawInput.trim();
     if (!trimmedInput) {
+      const msg = "Request must include a non-empty 'text' or 'input' string.";
       return res.status(400).json({
-        error: {
-          message: "Request must include a non-empty 'input' or 'text' string.",
-          type: "invalid_request_error",
-        },
+        error: msg,
+        message: msg,
+        type: "invalid_request_error",
       });
     }
     if (trimmedInput.length > 16000) {
+      const msg = "TTS 'text' exceeds the 16,000 character limit.";
       return res.status(400).json({
-        error: {
-          message: "TTS 'input' exceeds the 16,000 character limit.",
-          type: "invalid_request_error",
-        },
+        error: msg,
+        message: msg,
+        type: "invalid_request_error",
       });
     }
 
@@ -2558,48 +2875,112 @@ async function handleAudioSpeech(req: Request, res: Response) {
         requestedModel
       ))
     ) {
+      const msg = `This API key is scoped exclusively to combo "${keyRow.allowedCombo}".`;
       return res.status(403).json({
-        error: {
-          message: `This API key is scoped exclusively to combo "${keyRow.allowedCombo}".`,
-          type: "permission_error",
-        },
+        error: msg,
+        message: msg,
+        type: "permission_error",
       });
     }
 
     const rawFormat =
-      typeof body.response_format === "string"
-        ? body.response_format.trim().toLowerCase()
-        : typeof body.format === "string"
-          ? body.format.trim().toLowerCase()
-          : undefined;
+      typeof body.output_format === "string"
+        ? body.output_format.trim().toLowerCase()
+        : typeof body.response_format === "string"
+          ? body.response_format.trim().toLowerCase()
+          : typeof body.format === "string"
+            ? body.format.trim().toLowerCase()
+            : undefined;
     if (rawFormat && !ALLOWED_TTS_FORMATS.has(rawFormat as TtsAudioFormat)) {
+      const msg = `Unsupported output_format "${rawFormat}". Expected one of: mp3, wav, ogg, opus, aac, flac, pcm.`;
       return res.status(400).json({
-        error: {
-          message: `Unsupported response_format "${rawFormat}". Expected one of: mp3, opus, aac, flac, wav, pcm.`,
-          type: "invalid_request_error",
-        },
+        error: msg,
+        message: msg,
+        type: "invalid_request_error",
       });
     }
 
-    let speed: number | undefined;
-    if (body.speed !== undefined) {
-      const parsedSpeed = Number(body.speed);
-      if (!Number.isFinite(parsedSpeed) || parsedSpeed < 0.25 || parsedSpeed > 4.0) {
+    const speed = parseOptionalBoundedNumber(body.speed, 0.25, 4.0);
+    if (speed === null) {
+      const msg = "TTS 'speed' must be a number between 0.25 and 4.0.";
+      return res.status(400).json({ error: msg, message: msg, type: "invalid_request_error" });
+    }
+
+    const stability = parseOptionalBoundedNumber(body.stability, 0, 1);
+    if (stability === null) {
+      const msg = "TTS 'stability' must be a number between 0.0 and 1.0.";
+      return res.status(400).json({ error: msg, message: msg, type: "invalid_request_error" });
+    }
+
+    const similarityBoost = parseOptionalBoundedNumber(
+      body.similarity_boost ?? body.similarity,
+      0,
+      1
+    );
+    if (similarityBoost === null) {
+      const msg = "TTS 'similarity_boost' must be a number between 0.0 and 1.0.";
+      return res.status(400).json({ error: msg, message: msg, type: "invalid_request_error" });
+    }
+
+    let styleWeight: number | undefined;
+    let styleInstruction = "";
+    if (body.style !== undefined && body.style !== null && body.style !== "") {
+      if (typeof body.style === "number" || /^\s*\d+(\.\d+)?\s*$/.test(String(body.style))) {
+        const parsedStyle = parseOptionalBoundedNumber(body.style, 0, 1);
+        if (parsedStyle === null) {
+          const msg = "Numeric 'style' weight must be between 0.0 and 1.0.";
+          return res.status(400).json({ error: msg, message: msg, type: "invalid_request_error" });
+        }
+        styleWeight = parsedStyle;
+      } else if (typeof body.style === "string") {
+        styleInstruction = body.style.trim();
+      }
+    }
+
+    const pitch = parseOptionalBoundedNumber(body.pitch, -20, 20);
+    if (pitch === null) {
+      const msg = "TTS 'pitch' must be a number between -20 and 20.";
+      return res.status(400).json({ error: msg, message: msg, type: "invalid_request_error" });
+    }
+
+    const sampleRate = parseOptionalBoundedNumber(body.sample_rate, 8000, 48000);
+    if (sampleRate === null) {
+      const msg = "TTS 'sample_rate' must be between 8000 and 48000 Hz.";
+      return res.status(400).json({ error: msg, message: msg, type: "invalid_request_error" });
+    }
+
+    const voiceClone = Boolean(body.voice_clone);
+    const referenceAudio =
+      typeof body.reference_audio === "string" ? body.reference_audio.trim() : "";
+    if (voiceClone) {
+      if (!referenceAudio) {
+        const msg = "Voice cloning requires a non-empty base64 'reference_audio' string.";
         return res.status(400).json({
-          error: {
-            message: "TTS 'speed' must be a number between 0.25 and 4.0.",
-            type: "invalid_request_error",
-          },
+          error: msg,
+          message: msg,
+          type: "invalid_request_error",
         });
       }
-      speed = parsedSpeed;
+      if (referenceAudio.length > 20 * 1024 * 1024) {
+        const msg = "Voice clone 'reference_audio' exceeds the 15 MB decoded limit.";
+        return res.status(400).json({
+          error: msg,
+          message: msg,
+          type: "invalid_request_error",
+        });
+      }
     }
 
     const rawInstructions =
-      typeof body.instructions === "string"
+      typeof body.instructions === "string" && body.instructions.trim()
         ? body.instructions.trim()
-        : typeof body.style === "string"
-          ? body.style.trim()
+        : styleInstruction || undefined;
+
+    const voiceOrSpeaker =
+      typeof body.voice === "string" && body.voice.trim()
+        ? body.voice.trim()
+        : typeof body.speaker === "string" && body.speaker.trim()
+          ? body.speaker.trim()
           : undefined;
 
     const abortController = new AbortController();
@@ -2617,41 +2998,79 @@ async function handleAudioSpeech(req: Request, res: Response) {
         model: requestedModel,
         provider: requestedProvider,
         input: trimmedInput,
-        voice: typeof body.voice === "string" ? body.voice.trim() : undefined,
+        voice: voiceOrSpeaker,
         response_format: rawFormat as TtsAudioFormat | undefined,
         speed,
+        stability,
+        similarity_boost: similarityBoost,
+        style_weight: styleWeight,
+        pitch,
+        language:
+          typeof body.language === "string" && body.language.trim()
+            ? body.language.trim()
+            : undefined,
+        emotion:
+          typeof body.emotion === "string" && body.emotion.trim()
+            ? body.emotion.trim()
+            : undefined,
+        sample_rate: sampleRate,
         instructions: rawInstructions
           ? rawInstructions.slice(0, 1000)
           : undefined,
+        voice_clone: voiceClone,
+        reference_audio: voiceClone ? referenceAudio : undefined,
+        reference_text:
+          typeof body.reference_text === "string" && body.reference_text.trim()
+            ? body.reference_text.trim().slice(0, 2000)
+            : undefined,
       },
     });
 
-    res.setHeader("Content-Type", result.contentType);
-    res.setHeader("Content-Length", String(result.audioBuffer.length));
+    const wantsJsonOutput =
+      body.return_base64 === true ||
+      body.output_type === "json" ||
+      body.output_type === "base64" ||
+      req.query.response_type === "json" ||
+      req.query.output_type === "json";
+
     res.setHeader("X-ASRouter-Provider", result.resolvedProvider);
     res.setHeader("X-ASRouter-Model", result.resolvedModel);
     res.setHeader("X-ASRouter-Voice", result.voiceUsed);
     res.setHeader("X-ASRouter-Audio-Format", result.format);
     res.setHeader("X-ASRouter-Latency-Ms", String(result.latencyMs));
+
+    if (wantsJsonOutput) {
+      return res.status(200).json({
+        audio_base64: result.audioBuffer.toString("base64"),
+        format: result.format,
+        content_type: result.contentType,
+        provider: result.resolvedProvider,
+        model: result.resolvedModel,
+        voice: result.voiceUsed,
+        latency_ms: result.latencyMs,
+      });
+    }
+
+    res.setHeader("Content-Type", result.contentType);
+    res.setHeader("Content-Length", String(result.audioBuffer.length));
     return res.status(200).send(result.audioBuffer);
   } catch (err: unknown) {
     const status = err instanceof UpstreamHttpError ? err.statusCode : 500;
     const message =
       err instanceof Error ? err.message : "TTS speech synthesis failure";
     return res.status(status).json({
-      error: {
-        message,
-        type:
-          status === 401
-            ? "auth_error"
-            : status === 403
-              ? "permission_error"
-              : status === 429
-                ? "rate_limit_error"
-                : status === 400 || status === 404
-                  ? "invalid_request_error"
-                  : "gateway_error",
-      },
+      error: message,
+      message,
+      type:
+        status === 401
+          ? "auth_error"
+          : status === 403
+            ? "permission_error"
+            : status === 429
+              ? "rate_limit_error"
+              : status === 400 || status === 404
+                ? "invalid_request_error"
+                : "gateway_error",
     });
   }
 }
@@ -2672,18 +3091,17 @@ gatewayRouter.get("/voices", async (req: Request, res: Response) => {
 
     return res.json({
       object: "list",
-      data: voices,
       voices,
+      data: voices,
     });
   } catch (err: unknown) {
     const status = err instanceof UpstreamHttpError ? err.statusCode : 401;
     const message =
       err instanceof Error ? err.message : "Failed to list voices";
     return res.status(status).json({
-      error: {
-        message,
-        type: status === 401 ? "auth_error" : "gateway_error",
-      },
+      error: message,
+      message,
+      type: status === 401 ? "auth_error" : "gateway_error",
     });
   }
 });

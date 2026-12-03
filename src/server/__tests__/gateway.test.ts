@@ -2250,6 +2250,316 @@ test("GET /v1/providers, GET /v1/voices, POST /v1/text, and POST /v1/tts provide
       }),
     });
     assert.equal(ttsMissingRes.status, 404);
+    const ttsMissingJson = (await ttsMissingRes.json()) as { error: string };
+    assert.equal(typeof ttsMissingJson.error, "string");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("Android As Studio endpoints support x-api-key, root paths, dual-type /models, rich /voices, voice_clone, and extended TTS params", async () => {
+  await ensureSchema();
+  const uid = "usr_as_studio_android";
+  await db.delete(providerConnections).where(eq(providerConnections.userId, uid));
+  await db.delete(gatewayApiKeys).where(eq(gatewayApiKeys.userId, uid));
+  await db.delete(user).where(eq(user.id, uid));
+
+  await db.insert(user).values({
+    id: uid,
+    name: "As Studio Android",
+    email: "as-studio@example.com",
+    emailVerified: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+
+  await db.insert(providerConnections).values([
+    {
+      id: "conn_as_gemini",
+      userId: uid,
+      provider: "gemini",
+      name: "Gemini",
+      encryptedApiKey: encryptSecret("AIzaTestGeminiKey"),
+      defaultModel: "gemini-4-hydrogen",
+      availableModels: JSON.stringify(["gemini-4-hydrogen"]),
+      isActive: true,
+      createdAt: new Date(),
+    },
+    {
+      id: "conn_as_eleven",
+      userId: uid,
+      provider: "elevenlabs",
+      name: "ElevenLabs",
+      encryptedApiKey: encryptSecret("el_android_key"),
+      defaultModel: "eleven_multilingual_v2",
+      availableModels: JSON.stringify(["eleven_multilingual_v2", "eleven_flash_v2_5"]),
+      isActive: true,
+      createdAt: new Date(),
+    },
+    {
+      id: "conn_as_fish",
+      userId: uid,
+      provider: "fish-audio",
+      name: "Fish Audio",
+      encryptedApiKey: encryptSecret("fa_android_key"),
+      defaultModel: "speech-1.6",
+      availableModels: JSON.stringify(["speech-1.6"]),
+      isActive: true,
+      createdAt: new Date(),
+    },
+  ]);
+
+  const { rawKey, keyHash, keyPrefix } = generateGatewayApiKey();
+  await db.insert(gatewayApiKeys).values({
+    id: "gkey_as_studio",
+    userId: uid,
+    name: "As Studio Mobile Key",
+    keyPrefix,
+    keyHash,
+    allowedCombo: "*",
+    isActive: true,
+    createdAt: new Date(),
+  });
+
+  // Mount gatewayRouter on both /v1 and root aliases (matching server.ts)
+  const app = express();
+  app.use(express.json({ limit: "20mb" }));
+  app.use("/v1", gatewayRouter);
+  const rootPaths = new Set(["/providers", "/models", "/voices", "/tts", "/text", "/audio/speech"]);
+  app.use((req, res, next) => {
+    if (rootPaths.has(req.path)) return gatewayRouter(req, res, next);
+    return next();
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const fakeMp3 = Buffer.from([0x49, 0x44, 0x33, 0x09, 0x0a]);
+  const originalFetch = globalThis.fetch;
+  const upstreamCalls: Array<{ url: string; body?: Record<string, unknown> }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const targetUrl = typeof input === "string" ? input : input.toString();
+    if (targetUrl.startsWith(baseUrl)) {
+      return originalFetch(input, init);
+    }
+
+    let parsedBody: Record<string, unknown> | undefined;
+    if (typeof init?.body === "string") {
+      try {
+        parsedBody = JSON.parse(init.body) as Record<string, unknown>;
+      } catch {
+        // non-JSON body
+      }
+    }
+    upstreamCalls.push({ url: targetUrl, body: parsedBody });
+
+    if (targetUrl.includes("api.elevenlabs.io")) {
+      return new Response(fakeMp3, {
+        status: 200,
+        headers: { "Content-Type": "audio/mpeg" },
+      });
+    }
+    if (targetUrl.includes("api.fish.audio")) {
+      return new Response(fakeMp3, {
+        status: 200,
+        headers: { "Content-Type": "audio/mpeg" },
+      });
+    }
+    if (targetUrl.includes("generativelanguage.googleapis.com")) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [{ text: "[calm] Welcome to As Studio!" }],
+              },
+              finishReason: "STOP",
+            },
+          ],
+          usageMetadata: { promptTokenCount: 8, candidatesTokenCount: 6 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    // 1) Root GET /providers with x-api-key header
+    const provRes = await originalFetch(`${baseUrl}/providers`, {
+      headers: { "x-api-key": rawKey },
+    });
+    assert.equal(provRes.status, 200);
+    const provJson = (await provRes.json()) as {
+      providers: Array<{ id: string; name: string; description: string; status: string }>;
+    };
+    assert.equal(provJson.providers.length, 3);
+    assert.ok(provJson.providers.every((p) => p.status === "active" && Boolean(p.description)));
+
+    // 2) Root GET /models returns both type="tts" and type="text" with metadata
+    const modelsRes = await originalFetch(`${baseUrl}/models`, {
+      headers: { "x-api-key": rawKey },
+    });
+    assert.equal(modelsRes.status, 200);
+    const modelsJson = (await modelsRes.json()) as {
+      models: Array<{
+        id: string;
+        provider: string;
+        name: string;
+        type: string;
+        supported_parameters: string[];
+        output_formats: string[];
+      }>;
+    };
+    const ttsModel = modelsJson.models.find(
+      (m) => m.type === "tts" && m.provider === "elevenlabs" && m.id === "eleven_multilingual_v2"
+    );
+    const textModel = modelsJson.models.find(
+      (m) => m.type === "text" && m.provider === "gemini" && m.id === "gemini-4-hydrogen"
+    );
+    assert.ok(ttsModel);
+    assert.ok(ttsModel.supported_parameters.includes("stability"));
+    assert.ok(ttsModel.supported_parameters.includes("similarity_boost"));
+    assert.ok(ttsModel.output_formats.includes("mp3"));
+    assert.ok(textModel);
+
+    // 3) Root GET /voices returns rich Android schema fields
+    const voicesRes = await originalFetch(`${baseUrl}/voices?provider=elevenlabs`, {
+      headers: { "x-api-key": rawKey },
+    });
+    assert.equal(voicesRes.status, 200);
+    const voicesJson = (await voicesRes.json()) as {
+      voices: Array<{
+        id: string;
+        name: string;
+        provider: string;
+        model: string;
+        language: string;
+        gender: string;
+        preview_url: string;
+        tags: string[];
+        description: string;
+      }>;
+    };
+    assert.ok(voicesJson.voices.length > 0);
+    const firstVoice = voicesJson.voices[0]!;
+    assert.ok(firstVoice.id);
+    assert.ok(firstVoice.name);
+    assert.equal(firstVoice.provider, "elevenlabs");
+    assert.ok(Array.isArray(firstVoice.tags));
+    assert.ok(firstVoice.gender);
+    assert.ok(firstVoice.language);
+    assert.ok(firstVoice.description);
+
+    // 4) POST /tts forwards ElevenLabs stability/similarity_boost/style/language & returns base64 JSON when requested
+    const elevenTtsRes = await originalFetch(`${baseUrl}/tts`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": rawKey,
+      },
+      body: JSON.stringify({
+        text: "আসসালামু আলাইকুম As Studio!",
+        provider: "elevenlabs",
+        model: "eleven_multilingual_v2",
+        voice: "21m00Tcm4TlvDq8ikWAM",
+        stability: 0.65,
+        similarity_boost: 0.85,
+        style: 0.35,
+        speed: 1.05,
+        language: "bn-BD",
+        output_format: "mp3",
+        return_base64: true,
+      }),
+    });
+    assert.equal(elevenTtsRes.status, 200);
+    const elevenTtsJson = (await elevenTtsRes.json()) as {
+      audio_base64: string;
+      format: string;
+      provider: string;
+    };
+    assert.equal(elevenTtsJson.format, "mp3");
+    assert.equal(elevenTtsJson.provider, "elevenlabs");
+    assert.equal(
+      Buffer.from(elevenTtsJson.audio_base64, "base64").compare(fakeMp3),
+      0
+    );
+    const elCall = upstreamCalls.find((c) => c.url.includes("/text-to-speech/"));
+    assert.ok(elCall?.body);
+    assert.deepEqual(elCall.body.voice_settings, {
+      stability: 0.65,
+      similarity_boost: 0.85,
+      style: 0.35,
+      speed: 1.05,
+    });
+    assert.equal(elCall.body.language_code, "bn");
+
+    // 5) POST /tts with voice_clone=true & reference_audio routes to Fish Audio with references
+    const refBase64 = Buffer.from("fake-wav-bytes").toString("base64");
+    const cloneRes = await originalFetch(`${baseUrl}/tts`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": rawKey,
+      },
+      body: JSON.stringify({
+        text: "Cloned Bengali voice test",
+        provider: "fish-audio",
+        model: "speech-1.6",
+        voice_clone: true,
+        reference_audio: `data:audio/wav;base64,${refBase64}`,
+        reference_text: "Sample prompt",
+        output_format: "wav",
+      }),
+    });
+    assert.equal(cloneRes.status, 200);
+    const fishCall = upstreamCalls.find((c) => c.url.includes("api.fish.audio/v1/tts"));
+    assert.ok(fishCall?.body);
+    assert.deepEqual(fishCall.body.references, [
+      { audio: refBase64, text: "Sample prompt" },
+    ]);
+
+    // voice_clone=true without reference_audio -> 400 with string { error }
+    const badCloneRes = await originalFetch(`${baseUrl}/tts`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": rawKey,
+      },
+      body: JSON.stringify({
+        text: "Missing ref audio",
+        voice_clone: true,
+      }),
+    });
+    assert.equal(badCloneRes.status, 400);
+    const badCloneJson = (await badCloneRes.json()) as { error: string };
+    assert.equal(typeof badCloneJson.error, "string");
+
+    // 6) Root POST /text supports max_output_tokens & returns { text }
+    const textRes = await originalFetch(`${baseUrl}/text`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": rawKey,
+      },
+      body: JSON.stringify({
+        provider: "gemini",
+        model: "gemini-4-hydrogen",
+        system_prompt: "Add expression tags.",
+        prompt: "Welcome to As Studio!",
+        temperature: 0.4,
+        max_output_tokens: 150,
+      }),
+    });
+    assert.equal(textRes.status, 200);
+    const textJson = (await textRes.json()) as { text: string };
+    assert.equal(textJson.text, "[calm] Welcome to As Studio!");
   } finally {
     globalThis.fetch = originalFetch;
     await new Promise<void>((resolve) => server.close(() => resolve()));
