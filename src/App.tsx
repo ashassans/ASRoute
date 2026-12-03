@@ -1486,6 +1486,7 @@ export default function App() {
                             : "connected"
                     }
                     connections={workspace.connections}
+                    gatewayEndpoint={workspace.environment.gatewayEndpoint}
                     serverGeminiKeyAvailable={Boolean(
                       workspace.environment.serverGeminiKeyAvailable
                     )}

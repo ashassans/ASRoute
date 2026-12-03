@@ -3,8 +3,10 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronDown,
+  Copy,
   Globe,
   KeyRound,
   Loader2,
@@ -44,6 +46,7 @@ import type { BootstrapPayload, ProviderConnection } from "../types/gateway.ts";
 interface ProvidersViewProps {
   section: "list" | "connected" | "search" | "audio";
   connections: ProviderConnection[];
+  gatewayEndpoint?: string;
   serverGeminiKeyAvailable?: boolean;
   onNavigateSection?: (section: "list" | "connected" | "search" | "audio") => void;
   onOpenSearchTab?: () => void;
@@ -80,6 +83,7 @@ function getMatchingConnections(
 export function ProvidersView({
   section,
   connections,
+  gatewayEndpoint,
   serverGeminiKeyAvailable = false,
   onNavigateSection,
   onOpenSearchTab,
@@ -213,6 +217,33 @@ export function ProvidersView({
       c.isActive &&
       ["openai", "gemini", "groq", "custom"].includes(c.provider)
   );
+
+  const [copiedEndpointKey, setCopiedEndpointKey] = useState<string | null>(null);
+  const baseGatewayUrl = useMemo(() => {
+    const raw =
+      gatewayEndpoint ||
+      (typeof window !== "undefined"
+        ? `${window.location.origin}/v1`
+        : "https://your-gateway.example.com/v1");
+    return raw.replace(/\/+$/, "");
+  }, [gatewayEndpoint]);
+
+  const handleCopyEndpoint = async (
+    key: string,
+    value: string,
+    label: string
+  ) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedEndpointKey(key);
+      onNotify(`${label} copied.`, "success");
+      setTimeout(() => {
+        setCopiedEndpointKey((prev) => (prev === key ? null : prev));
+      }, 1600);
+    } catch {
+      onNotify("Clipboard permission denied", "error");
+    }
+  };
 
   const openModal = (initialProvider = "openai") => {
     resetModalModelCheck();
@@ -2206,6 +2237,67 @@ export function ProvidersView({
       {/* Section: Search Providers (Dedicated Side Panel Tab) */}
       {section === "search" && (
         <div className="space-y-8">
+          {/* Search Base URL & Extract Endpoint Copy Bar */}
+          <section className="bg-surface border border-hairline rounded-xl overflow-hidden">
+            <div className="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-hairline">
+              {(
+                [
+                  {
+                    key: "search-url",
+                    label: "Search Endpoint",
+                    url: `${baseGatewayUrl}/search`,
+                  },
+                  {
+                    key: "extract-url",
+                    label: "Extract Endpoint",
+                    url: `${baseGatewayUrl}/extract`,
+                  },
+                  {
+                    key: "search-base",
+                    label: "Gateway Base URL",
+                    url: baseGatewayUrl,
+                  },
+                ] as const
+              ).map((item) => {
+                const isCopied = copiedEndpointKey === item.key;
+                return (
+                  <div
+                    key={item.key}
+                    className="px-4 py-3 flex items-center justify-between gap-3 min-w-0"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-ink-muted">
+                        {item.label}
+                      </div>
+                      <div className="mt-0.5 text-xs font-mono text-ink truncate">
+                        {item.url}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyEndpoint(item.key, item.url, item.label)
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-ink-2 hover:text-ink bg-elevated hover:bg-subtle border border-hairline-strong rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {isCopied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5 text-teal-400" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
           {/* Connected Web Search Keys */}
           <section className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
@@ -2426,6 +2518,67 @@ export function ProvidersView({
       {/* Section: Audio Providers (Dedicated Side Panel Tab) */}
       {section === "audio" && (
         <div className="space-y-8">
+          {/* Voice / TTS Base URL & Endpoints Copy Bar */}
+          <section className="bg-surface border border-hairline rounded-xl overflow-hidden">
+            <div className="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-hairline">
+              {(
+                [
+                  {
+                    key: "voice-speech-url",
+                    label: "Voice Speech Endpoint",
+                    url: `${baseGatewayUrl}/audio/speech`,
+                  },
+                  {
+                    key: "voice-tts-url",
+                    label: "Voice TTS Alias",
+                    url: `${baseGatewayUrl}/tts`,
+                  },
+                  {
+                    key: "voice-base-url",
+                    label: "OpenAI SDK Base URL",
+                    url: baseGatewayUrl,
+                  },
+                ] as const
+              ).map((item) => {
+                const isCopied = copiedEndpointKey === item.key;
+                return (
+                  <div
+                    key={item.key}
+                    className="px-4 py-3 flex items-center justify-between gap-3 min-w-0"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-ink-muted">
+                        {item.label}
+                      </div>
+                      <div className="mt-0.5 text-xs font-mono text-ink truncate">
+                        {item.url}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyEndpoint(item.key, item.url, item.label)
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-ink-2 hover:text-ink bg-elevated hover:bg-subtle border border-hairline-strong rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {isCopied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5 text-pink-400" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
           {/* Connected Audio / Voice Keys */}
           <section className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">

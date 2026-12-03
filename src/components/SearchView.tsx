@@ -368,6 +368,62 @@ print("Answer:", data.get("answer"))`,
         </button>
       </div>
 
+      {/* Search Endpoint Base URLs */}
+      <div className="bg-surface border border-hairline rounded-xl overflow-hidden">
+        <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-hairline">
+          {(
+            [
+              {
+                id: "search-endpoint",
+                label: "Search Endpoint",
+                url: `${baseOriginUrl}/search`,
+              },
+              {
+                id: "extract-endpoint",
+                label: "Extract Endpoint",
+                url: `${baseOriginUrl}/extract`,
+              },
+              {
+                id: "search-base-url",
+                label: "Gateway Base URL",
+                url: baseOriginUrl,
+              },
+            ] as const
+          ).map((item) => (
+            <div
+              key={item.id}
+              className="px-4 py-2.5 flex items-center justify-between gap-3 min-w-0"
+            >
+              <div className="min-w-0">
+                <div className="text-[11px] font-medium text-ink-muted">
+                  {item.label}
+                </div>
+                <div className="mt-0.5 text-xs font-mono text-ink truncate">
+                  {item.url}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void copyText(item.id, item.url, item.label)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-ink-2 hover:text-ink bg-elevated hover:bg-subtle border border-hairline-strong rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                {copiedId === item.id ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
       {/* Mode Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex items-center gap-1 p-1 bg-surface border border-hairline rounded-lg">
