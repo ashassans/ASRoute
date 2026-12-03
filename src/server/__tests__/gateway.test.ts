@@ -2566,5 +2566,258 @@ test("Android As Studio endpoints support x-api-key, root paths, dual-type /mode
   }
 });
 
+test("Netlify serverless handler, /v1/audio/models, /v1/audio/providers, Fish Audio s2.1-pro-free, and live /v1/voices work end-to-end", async () => {
+  await ensureSchema();
+  const uid = "usr_netlify_audio_test";
+  await db.delete(providerConnections).where(eq(providerConnections.userId, uid));
+  await db.delete(gatewayApiKeys).where(eq(gatewayApiKeys.userId, uid));
+  await db.delete(user).where(eq(user.id, uid));
+
+  await db.insert(user).values({
+    id: uid,
+    name: "Netlify Audio User",
+    email: "netlify-audio@example.com",
+    emailVerified: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+
+  await db.insert(providerConnections).values([
+    {
+      id: "conn_nf_fish",
+      userId: uid,
+      provider: "fish-audio",
+      name: "Fish Audio",
+      encryptedApiKey: encryptSecret("fa_netlify_key"),
+      defaultModel: "s2.1-pro-free",
+      availableModels: JSON.stringify(["s2.1-pro-free", "speech-1.6"]),
+      isActive: true,
+      createdAt: new Date(),
+    },
+  ]);
+
+  const { rawKey, keyHash, keyPrefix } = generateGatewayApiKey();
+  await db.insert(gatewayApiKeys).values({
+    id: "gkey_nf_audio",
+    userId: uid,
+    name: "Netlify Audio Key",
+    keyPrefix,
+    keyHash,
+    allowedCombo: "*",
+    freeOnly: true,
+    isActive: true,
+    createdAt: new Date(),
+  });
+
+  const prevNetlifyEnv = process.env.NETLIFY;
+  process.env.NETLIFY = "true";
+  const { handler: netlifyHandler } = await import(
+    "../../../netlify/functions/api.ts"
+  );
+
+  const fakeMp3 = Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x11, 0x22]);
+  const originalFetch = globalThis.fetch;
+  const fishCalls: Array<{ url: string; modelHeader: string | null }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const targetUrl = typeof input === "string" ? input : input.toString();
+    if (targetUrl.includes("api.fish.audio/v1/tts")) {
+      const headers = new Headers(init?.headers);
+      fishCalls.push({ url: targetUrl, modelHeader: headers.get("model") });
+      return new Response(fakeMp3, {
+        status: 200,
+        headers: { "Content-Type": "audio/mpeg" },
+      });
+    }
+    if (targetUrl.includes("api.fish.audio/model")) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              _id: "fish_bn_narrator_1",
+              title: "Bangla Storyteller",
+              languages: ["bn-BD"],
+              tags: ["narration", "bengali"],
+              description: "Expressive Bengali narrator",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    // 1) Netlify rewritten GET /v1/audio/providers (event.path is "/.netlify/functions/api" while rawUrl holds true path)
+    const nfProvidersRes = (await netlifyHandler(
+      {
+        httpMethod: "GET",
+        path: "/.netlify/functions/api",
+        rawUrl: "https://asroute.netlify.app/v1/audio/providers",
+        headers: {
+          "x-api-key": rawKey,
+          host: "asroute.netlify.app",
+        },
+        queryStringParameters: {},
+        isBase64Encoded: false,
+      },
+      {}
+    )) as { statusCode: number; body: string };
+    assert.equal(nfProvidersRes.statusCode, 200);
+    const nfProvJson = JSON.parse(nfProvidersRes.body) as {
+      providers: Array<{ id: string; provider: string; default_model: string; models: string[] }>;
+    };
+    assert.equal(nfProvJson.providers.length, 1);
+    assert.equal(nfProvJson.providers[0]!.provider, "fish-audio");
+    assert.equal(nfProvJson.providers[0]!.default_model, "s2.1-pro-free");
+    assert.ok(nfProvJson.providers[0]!.models.includes("s2.1-pro-free"));
+
+    // 2) Netlify rewritten GET /v1/audio/models
+    const nfModelsRes = (await netlifyHandler(
+      {
+        httpMethod: "GET",
+        path: "/.netlify/functions/api",
+        rawUrl: "https://asroute.netlify.app/v1/audio/models",
+        headers: {
+          "x-api-key": rawKey,
+          host: "asroute.netlify.app",
+        },
+        queryStringParameters: {},
+        isBase64Encoded: false,
+      },
+      {}
+    )) as { statusCode: number; body: string };
+    assert.equal(nfModelsRes.statusCode, 200);
+    const nfModelsJson = JSON.parse(nfModelsRes.body) as {
+      models: Array<{ id: string; provider: string; type: string }>;
+    };
+    assert.ok(
+      nfModelsJson.models.some(
+        (m) => m.id === "s2.1-pro-free" && m.provider === "fish-audio" && m.type === "tts"
+      )
+    );
+
+    // 3) Netlify rewritten GET /v1/voices returns live + curated Fish Audio voices
+    const nfVoicesRes = (await netlifyHandler(
+      {
+        httpMethod: "GET",
+        path: "/.netlify/functions/api",
+        rawUrl: "https://asroute.netlify.app/v1/voices",
+        headers: {
+          "x-api-key": rawKey,
+          host: "asroute.netlify.app",
+        },
+        queryStringParameters: {},
+        isBase64Encoded: false,
+      },
+      {}
+    )) as { statusCode: number; body: string };
+    assert.equal(nfVoicesRes.statusCode, 200);
+    const nfVoicesJson = JSON.parse(nfVoicesRes.body) as {
+      voices: Array<{ id: string; name: string; provider: string; language: string }>;
+    };
+    assert.ok(
+      nfVoicesJson.voices.some(
+        (v) =>
+          v.id === "fish_bn_narrator_1" &&
+          v.name === "Bangla Storyteller" &&
+          v.provider === "fish-audio" &&
+          v.language === "bn-BD"
+      )
+    );
+
+    // 4) Netlify rewritten POST /v1/audio/speech returns binary MP3 (base64 encoded in Lambda response)
+    const nfSpeechRes = (await netlifyHandler(
+      {
+        httpMethod: "POST",
+        path: "/.netlify/functions/api",
+        rawUrl: "https://asroute.netlify.app/v1/audio/speech",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": rawKey,
+          host: "asroute.netlify.app",
+        },
+        body: JSON.stringify({
+          model: "s2.1-pro-free",
+          input: "Fish Audio Netlify binary test",
+          response_format: "mp3",
+        }),
+        queryStringParameters: {},
+        isBase64Encoded: false,
+      },
+      {}
+    )) as {
+      statusCode: number;
+      body: string;
+      isBase64Encoded?: boolean;
+      headers?: Record<string, string>;
+    };
+    assert.equal(nfSpeechRes.statusCode, 200);
+    assert.equal(nfSpeechRes.isBase64Encoded, true);
+    assert.equal(
+      Buffer.from(nfSpeechRes.body, "base64").compare(fakeMp3),
+      0
+    );
+    assert.equal(fishCalls[0]?.modelHeader, "s2.1-pro-free");
+
+    // 5) Netlify rewritten POST /v1/tts with return_base64 returns { audio_base64, format }
+    const nfTtsRes = (await netlifyHandler(
+      {
+        httpMethod: "POST",
+        path: "/.netlify/functions/api",
+        rawUrl: "https://asroute.netlify.app/v1/tts",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": rawKey,
+          host: "asroute.netlify.app",
+        },
+        body: JSON.stringify({
+          provider: "fish-audio",
+          model: "s2.1-pro-free",
+          text: "Fish Audio JSON base64 test",
+          output_format: "mp3",
+          return_base64: true,
+        }),
+        queryStringParameters: {},
+        isBase64Encoded: false,
+      },
+      {}
+    )) as { statusCode: number; body: string };
+    assert.equal(nfTtsRes.statusCode, 200);
+    const nfTtsJson = JSON.parse(nfTtsRes.body) as {
+      audio_base64: string;
+      format: string;
+      provider: string;
+    };
+    assert.equal(nfTtsJson.format, "mp3");
+    assert.equal(nfTtsJson.provider, "fish-audio");
+    assert.equal(
+      Buffer.from(nfTtsJson.audio_base64, "base64").compare(fakeMp3),
+      0
+    );
+
+    // 6) Unmatched /v1 route returns clean JSON 404
+    const nf404 = (await netlifyHandler(
+      {
+        httpMethod: "GET",
+        path: "/.netlify/functions/api",
+        rawUrl: "https://asroute.netlify.app/v1/non-existent",
+        headers: { host: "asroute.netlify.app" },
+        queryStringParameters: {},
+        isBase64Encoded: false,
+      },
+      {}
+    )) as { statusCode: number; body: string };
+    assert.equal(nf404.statusCode, 404);
+    assert.deepEqual(JSON.parse(nf404.body), { error: "route not found" });
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevNetlifyEnv === undefined) delete process.env.NETLIFY;
+    else process.env.NETLIFY = prevNetlifyEnv;
+  }
+});
+
+
 
 

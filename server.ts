@@ -29,6 +29,11 @@ const isServerlessRuntime =
   process.env.NETLIFY === "true" ||
   Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
 
+const isTestRuntime =
+  process.env.NODE_ENV === "test" ||
+  process.execArgv.some((a) => a.includes("test")) ||
+  process.argv.some((a) => a.includes("--test") || a.endsWith(".test.ts"));
+
 function isTrustedControlPlaneOrigin(origin: string | undefined, req: Request): boolean {
   if (!origin) return true;
   try {
@@ -83,6 +88,7 @@ const gatewayCors = cors({
   methods: ["GET", "POST", "OPTIONS"],
   allowedHeaders: [
     "Content-Type",
+    "Accept",
     "Authorization",
     "x-api-key",
     "X-API-Key",
@@ -97,9 +103,17 @@ const ROOT_GATEWAY_PATHS = new Set([
   "/tts",
   "/text",
   "/audio/speech",
+  "/audio/tts",
+  "/audio/models",
+  "/audio/providers",
+  "/audio/voices",
 ]);
 
-app.use("/v1", gatewayCors);
+function normalizePathNoTrailing(p: string): string {
+  return p.length > 1 ? p.replace(/\/+$/, "") : p;
+}
+
+app.use(["/v1", "/audio"], gatewayCors);
 app.use(Array.from(ROOT_GATEWAY_PATHS), gatewayCors);
 
 const apiCors = cors<Request>((req, callback) => {
@@ -163,7 +177,8 @@ app.use(
 // Unified AI Gateway Endpoints (/v1/* and root aliases for mobile SDKs)
 app.use("/v1", gatewayRouter);
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (ROOT_GATEWAY_PATHS.has(req.path)) {
+  const norm = normalizePathNoTrailing(req.path);
+  if (ROOT_GATEWAY_PATHS.has(norm) || norm.startsWith("/audio/")) {
     return gatewayRouter(req, res, next);
   }
   return next();
@@ -176,6 +191,14 @@ app.use("/api", combosRouter);
 app.use("/api", analyticsRouter);
 app.use("/api/playground", playgroundRouter);
 app.use("/api/search", searchRouter);
+
+// Ensure unmatched API / Gateway routes return clean JSON 404 instead of HTML
+app.use("/v1", (_req: Request, res: Response) => {
+  return res.status(404).json({ error: "route not found" });
+});
+app.use("/api", (_req: Request, res: Response) => {
+  return res.status(404).json({ error: "route not found" });
+});
 
 async function startServer() {
   const httpServer = http.createServer(app);
@@ -250,10 +273,12 @@ export class ErrorOverlay {}
     const distDir = path.resolve(process.cwd(), "dist");
     app.use(express.static(distDir));
     app.get("*", (req: Request, res: Response, next: NextFunction) => {
+      const norm = normalizePathNoTrailing(req.path);
       if (
-        req.path.startsWith("/api/") ||
-        req.path.startsWith("/v1/") ||
-        ROOT_GATEWAY_PATHS.has(req.path)
+        norm.startsWith("/api/") ||
+        norm.startsWith("/v1/") ||
+        norm.startsWith("/audio/") ||
+        ROOT_GATEWAY_PATHS.has(norm)
       ) {
         return next();
       }
@@ -291,7 +316,7 @@ export class ErrorOverlay {}
 
 export default app;
 
-if (!isServerlessRuntime) {
+if (!isServerlessRuntime && !isTestRuntime) {
   startServer().catch((err) => {
     console.error("[AS ROUTER] Fatal startup error:", err);
     process.exit(1);

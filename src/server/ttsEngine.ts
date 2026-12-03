@@ -207,7 +207,15 @@ function inferTtsProviderHint(requestedModel: string): string | null {
   if (lower.startsWith("eleven_")) return "elevenlabs";
   if (lower.startsWith("aura-")) return "deepgram";
   if (lower.startsWith("sonic")) return "cartesia";
-  if (lower.startsWith("speech-")) return "fish-audio";
+  if (
+    lower.startsWith("speech-") ||
+    lower.startsWith("s2.") ||
+    lower.startsWith("s2-") ||
+    lower === "s1" ||
+    lower.startsWith("s1-")
+  ) {
+    return "fish-audio";
+  }
   if (lower.startsWith("gemini")) return "gemini";
   if (
     lower === "tts-1" ||
@@ -1232,7 +1240,9 @@ async function invokeFishAudioTts(params: {
   signal?: AbortSignal;
 }): Promise<{ audioBuffer: Buffer; contentType: string; format: TtsAudioFormat; voiceUsed: string }> {
   const spec = getProviderSpec(params.conn.provider);
-  const base = (params.conn.baseUrl || spec.defaultBaseUrl).replace(/\/+$/, "");
+  const base = (params.conn.baseUrl || spec.defaultBaseUrl)
+    .replace(/\/+$/, "")
+    .replace(/\/v1$/i, "");
   const format: TtsAudioFormat =
     params.request.response_format === "wav"
       ? "wav"
@@ -1854,7 +1864,65 @@ async function fetchLiveCartesiaVoices(
     return null;
   }
 }
-
+async function fetchLiveFishAudioVoices(
+  conn: typeof providerConnections.$inferSelect,
+  apiKey: string
+): Promise<CuratedVoiceMeta[] | null> {
+  try {
+    const spec = getProviderSpec(conn.provider);
+    const base = (conn.baseUrl || spec.defaultBaseUrl)
+      .replace(/\/+$/, "")
+      .replace(/\/v1$/i, "");
+    const url = (
+      await validateOutboundUrlWithDns(
+        `${base}/model?page_size=20&sort_by=task_count`,
+        "provider base URL"
+      )
+    ).toString();
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return null;
+    const raw = (await res.json()) as {
+      items?: Array<{
+        _id?: string;
+        id?: string;
+        title?: string;
+        name?: string;
+        description?: string;
+        languages?: string[];
+        tags?: string[];
+        samples?: Array<{ audio?: string }>;
+      }>;
+    };
+    const items = Array.isArray(raw?.items) ? raw.items : null;
+    if (!items || items.length === 0) return null;
+    const mapped = items
+      .filter((v) => typeof (v._id || v.id) === "string" && Boolean((v._id || v.id)?.trim()))
+      .slice(0, 30)
+      .map((v) => {
+        const id = String(v._id || v.id).trim();
+        const langs = Array.isArray(v.languages) && v.languages.length > 0 ? v.languages : ["multilingual"];
+        const tags = Array.isArray(v.tags) ? v.tags.filter((t): t is string => typeof t === "string" && Boolean(t.trim())) : [];
+        return {
+          id,
+          name: (typeof (v.title || v.name) === "string" && (v.title || v.name)?.trim()) || id,
+          language: langs[0] || "multilingual",
+          gender: "Neutral",
+          preview_url: typeof v.samples?.[0]?.audio === "string" ? v.samples[0].audio : "",
+          tags: tags.length > 0 ? tags : ["fish-audio", "neural"],
+          description:
+            (typeof v.description === "string" && v.description.trim()) ||
+            "Fish Audio voice model",
+        };
+      });
+    return mapped.length > 0 ? [...FISH_DEFAULT_VOICES, ...mapped] : null;
+  } catch {
+    return null;
+  }
+}
 export async function listGatewayVoices(params: {
   userId: string;
   provider?: string;
@@ -1938,7 +2006,10 @@ export async function listGatewayVoices(params: {
     }
 
     if (conn.provider === "fish-audio") {
-      FISH_DEFAULT_VOICES.forEach(pushMeta);
+      const live = firstKey
+        ? await fetchLiveFishAudioVoices(conn, firstKey)
+        : null;
+      (live || FISH_DEFAULT_VOICES).forEach(pushMeta);
       continue;
     }
 

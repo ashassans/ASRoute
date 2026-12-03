@@ -12,7 +12,31 @@
       "destination": "/api"
     },
     {
-      "source": "/((?!api|v1).*)*",
+      "source": "/providers",
+      "destination": "/api"
+    },
+    {
+      "source": "/models",
+      "destination": "/api"
+    },
+    {
+      "source": "/voices",
+      "destination": "/api"
+    },
+    {
+      "source": "/tts",
+      "destination": "/api"
+    },
+    {
+      "source": "/text",
+      "destination": "/api"
+    },
+    {
+      "source": "/audio/(.*)",
+      "destination": "/api"
+    },
+    {
+      "source": "/((?!api|v1|audio/|providers$|models$|voices$|tts$|text$).*)*",
       "destination": "/index.html"
     }
   ]

@@ -253,220 +253,180 @@ function isTtsModelIdentifier(providerId: string, modelId: string): boolean {
   );
 }
 
-gatewayRouter.get("/models", async (req: Request, res: Response) => {
-  try {
-    const keyRow = await authenticateGatewayKey(req);
-    const typeFilter =
-      typeof req.query.type === "string"
-        ? req.query.type.trim().toLowerCase()
-        : "";
-    const providerFilter =
-      typeof req.query.provider === "string"
-        ? req.query.provider.trim().toLowerCase()
-        : "";
+async function buildGatewayModelsPayload(params: {
+  userId: string;
+  allowedCombo: string | null;
+  freeOnly: boolean;
+  typeFilter: string;
+  providerFilter: string;
+}) {
+  const { userId, allowedCombo, freeOnly, typeFilter, providerFilter } = params;
+  const [userCombos, userConns] = await Promise.all([
+    db
+      .select()
+      .from(combos)
+      .where(and(eq(combos.userId, userId), eq(combos.isActive, true))),
+    db
+      .select()
+      .from(providerConnections)
+      .where(
+        and(
+          eq(providerConnections.userId, userId),
+          eq(providerConnections.isActive, true)
+        )
+      ),
+  ]);
 
-    const [userCombos, userConns] = await Promise.all([
-      db
-        .select()
-        .from(combos)
-        .where(and(eq(combos.userId, keyRow.userId), eq(combos.isActive, true))),
-      db
-        .select()
-        .from(providerConnections)
-        .where(
-          and(
-            eq(providerConnections.userId, keyRow.userId),
-            eq(providerConnections.isActive, true)
-          )
-        ),
-    ]);
+  const seenOpenAiIds = new Set<string>();
+  const openAiData: Array<{
+    id: string;
+    object: string;
+    created: number;
+    owned_by: string;
+  }> = [];
 
-    const seenOpenAiIds = new Set<string>();
-    const openAiData: Array<{
-      id: string;
-      object: string;
-      created: number;
-      owned_by: string;
-    }> = [];
+  const seenAppModelKeys = new Set<string>();
+  const appModels: Array<{
+    id: string;
+    provider: string;
+    name: string;
+    type: "tts" | "text";
+    description: string;
+    supported_parameters: string[];
+    output_formats: string[];
+    supports_voice_clone?: boolean;
+    object: string;
+    created: number;
+    owned_by: string;
+  }> = [];
 
-    const seenAppModelKeys = new Set<string>();
-    const appModels: Array<{
-      id: string;
-      provider: string;
-      name: string;
-      type: "tts" | "text";
-      description: string;
-      supported_parameters: string[];
-      output_formats: string[];
-      supports_voice_clone?: boolean;
-      object: string;
-      created: number;
-      owned_by: string;
-    }> = [];
-
-    const pushAppModel = (entry: {
-      id: string;
-      provider: string;
-      name: string;
-      type: "tts" | "text";
-      description: string;
-      supported_parameters: string[];
-      output_formats: string[];
-      supports_voice_clone?: boolean;
-      created: number;
-    }) => {
-      if (typeFilter && entry.type !== typeFilter) return;
-      if (
-        providerFilter &&
-        providerFilter !== "auto" &&
-        entry.provider.toLowerCase() !== providerFilter
-      ) {
-        return;
-      }
-      const dedupeKey = `${entry.type}:${entry.provider.toLowerCase()}:${entry.id}`;
-      if (seenAppModelKeys.has(dedupeKey)) return;
-      seenAppModelKeys.add(dedupeKey);
-      appModels.push({
-        ...entry,
-        object: "model",
-        owned_by: entry.provider,
-      });
-    };
-
-    const hasActiveLlm = userConns.some(
-      (c) =>
-        !isNonLlmProvider(c.provider) &&
-        (decryptConnectionAllKeys(c).length > 0 || c.useServerKey)
-    );
-    const allowedNormalized = (keyRow.allowedCombo || "*")
-      .trim()
-      .replace(/^(as-router-combo|as-router|combo)\//i, "")
-      .toLowerCase();
+  const pushAppModel = (entry: {
+    id: string;
+    provider: string;
+    name: string;
+    type: "tts" | "text";
+    description: string;
+    supported_parameters: string[];
+    output_formats: string[];
+    supports_voice_clone?: boolean;
+    created: number;
+  }) => {
+    if (typeFilter && entry.type !== typeFilter) return;
     if (
-      hasActiveLlm &&
-      (allowedNormalized === "*" || allowedNormalized === "auto")
+      providerFilter &&
+      providerFilter !== "auto" &&
+      entry.provider.toLowerCase() !== providerFilter
     ) {
-      seenOpenAiIds.add("auto");
-      openAiData.push({
-        id: "auto",
-        object: "model",
-        created: 1735689600,
-        owned_by: "as-router",
-      });
-      pushAppModel({
-        id: "auto",
-        provider: "as-router",
-        name: "Smart Auto Router",
-        type: "text",
-        description: "Automatically selects your best active AI text model.",
-        supported_parameters: ["temperature", "max_tokens", "system_prompt", "stream"],
-        output_formats: ["text", "json"],
-        created: 1735689600,
-      });
+      return;
     }
-    if (
-      hasActiveLlm &&
-      (allowedNormalized === "*" || allowedNormalized === "claude")
-    ) {
-      seenOpenAiIds.add("claude");
-      openAiData.push({
-        id: "claude",
-        object: "model",
-        created: 1735689600,
-        owned_by: "as-router",
-      });
-      pushAppModel({
-        id: "claude",
-        provider: "as-router",
-        name: "Best Flagship Auto (Claude Mode)",
-        type: "text",
-        description: "Routes to the highest-ranked flagship model across your providers.",
-        supported_parameters: ["temperature", "max_tokens", "system_prompt", "stream"],
-        output_formats: ["text", "json"],
-        created: 1735689600,
-      });
-    }
+    const dedupeKey = `${entry.type}:${entry.provider.toLowerCase()}:${entry.id}`;
+    if (seenAppModelKeys.has(dedupeKey)) return;
+    seenAppModelKeys.add(dedupeKey);
+    appModels.push({
+      ...entry,
+      object: "model",
+      owned_by: entry.provider,
+    });
+  };
 
-    for (const c of userCombos) {
-      if (keyRow.freeOnly && !c.freeOnly) continue;
-      if (!seenOpenAiIds.has(c.name)) {
-        seenOpenAiIds.add(c.name);
-        openAiData.push({
-          id: c.name,
-          object: "model",
-          created: Math.floor(c.createdAt.getTime() / 1000),
-          owned_by: "as-router-combo",
-        });
-      }
-      pushAppModel({
+  const hasActiveLlm = userConns.some(
+    (c) =>
+      !isNonLlmProvider(c.provider) &&
+      (decryptConnectionAllKeys(c).length > 0 || c.useServerKey)
+  );
+  const allowedNormalized = (allowedCombo || "*")
+    .trim()
+    .replace(/^(as-router-combo|as-router|combo)\//i, "")
+    .toLowerCase();
+  if (
+    hasActiveLlm &&
+    (allowedNormalized === "*" || allowedNormalized === "auto")
+  ) {
+    seenOpenAiIds.add("auto");
+    openAiData.push({
+      id: "auto",
+      object: "model",
+      created: 1735689600,
+      owned_by: "as-router",
+    });
+    pushAppModel({
+      id: "auto",
+      provider: "as-router",
+      name: "Smart Auto Router",
+      type: "text",
+      description: "Automatically selects your best active AI text model.",
+      supported_parameters: ["temperature", "max_tokens", "system_prompt", "stream"],
+      output_formats: ["text", "json"],
+      created: 1735689600,
+    });
+  }
+  if (
+    hasActiveLlm &&
+    (allowedNormalized === "*" || allowedNormalized === "claude")
+  ) {
+    seenOpenAiIds.add("claude");
+    openAiData.push({
+      id: "claude",
+      object: "model",
+      created: 1735689600,
+      owned_by: "as-router",
+    });
+    pushAppModel({
+      id: "claude",
+      provider: "as-router",
+      name: "Best Flagship Auto (Claude Mode)",
+      type: "text",
+      description: "Routes to the highest-ranked flagship model across your providers.",
+      supported_parameters: ["temperature", "max_tokens", "system_prompt", "stream"],
+      output_formats: ["text", "json"],
+      created: 1735689600,
+    });
+  }
+
+  for (const c of userCombos) {
+    if (freeOnly && !c.freeOnly) continue;
+    if (!seenOpenAiIds.has(c.name)) {
+      seenOpenAiIds.add(c.name);
+      openAiData.push({
         id: c.name,
-        provider: "as-router-combo",
-        name: c.name,
-        type: "text",
-        description: `Custom fallback combo (${c.strategy})`,
-        supported_parameters: ["temperature", "max_tokens", "system_prompt", "stream"],
-        output_formats: ["text", "json"],
+        object: "model",
         created: Math.floor(c.createdAt.getTime() / 1000),
+        owned_by: "as-router-combo",
       });
     }
+    pushAppModel({
+      id: c.name,
+      provider: "as-router-combo",
+      name: c.name,
+      type: "text",
+      description: `Custom fallback combo (${c.strategy})`,
+      supported_parameters: ["temperature", "max_tokens", "system_prompt", "stream"],
+      output_formats: ["text", "json"],
+      created: Math.floor(c.createdAt.getTime() / 1000),
+    });
+  }
 
-    for (const conn of userConns) {
-      if (isSearchProvider(conn.provider)) continue;
-      if (decryptConnectionAllKeys(conn).length === 0 && !conn.useServerKey) {
-        continue;
-      }
+  for (const conn of userConns) {
+    if (isSearchProvider(conn.provider)) continue;
+    if (decryptConnectionAllKeys(conn).length === 0 && !conn.useServerKey) {
+      continue;
+    }
 
-      const prefix = getConnectionPrefix(conn);
-      const spec = getProviderSpec(conn.provider);
-      const created = Math.floor(conn.createdAt.getTime() / 1000);
-      const savedList = [
-        ...(conn.defaultModel ? [conn.defaultModel] : []),
-        ...parseAvailableModels(conn.availableModels),
-      ];
+    const prefix = getConnectionPrefix(conn);
+    const spec = getProviderSpec(conn.provider);
+    const created = Math.floor(conn.createdAt.getTime() / 1000);
+    const savedList = [
+      ...(conn.defaultModel ? [conn.defaultModel] : []),
+      ...parseAvailableModels(conn.availableModels),
+    ];
 
-      if (isAudioProvider(conn.provider)) {
-        const audioModelIds = Array.from(
-          new Set([...savedList, ...spec.models.map((m) => m.id)])
-        );
-        for (const m of audioModelIds) {
-          if (keyRow.freeOnly && !isModelKnownFree(conn.provider, m)) continue;
-          const mSpec = getModelSpec(conn.provider, m);
-          const modelKey = `${prefix}/${m}`;
-          if (!seenOpenAiIds.has(modelKey)) {
-            seenOpenAiIds.add(modelKey);
-            openAiData.push({
-              id: modelKey,
-              object: "model",
-              created,
-              owned_by: prefix,
-            });
-          }
-          pushAppModel({
-            id: m,
-            provider: prefix,
-            name: mSpec?.label || m,
-            type: "tts",
-            description: `${spec.label} text-to-speech synthesis (${m})`,
-            supported_parameters: getTtsSupportedParamsForProvider(conn.provider),
-            output_formats: getTtsOutputFormatsForProvider(conn.provider),
-            supports_voice_clone: CLONING_PROVIDER_SET.has(conn.provider),
-            created,
-          });
-        }
-        continue;
-      }
-
-      // LLM connections: emit text models + any TTS models (built-in or saved)
-      const llmCandidates = Array.from(
-        new Set([
-          ...savedList,
-          ...(savedList.length === 0 ? spec.models.map((m) => m.id) : []),
-        ])
+    if (isAudioProvider(conn.provider)) {
+      const audioModelIds = Array.from(
+        new Set([...savedList, ...spec.models.map((m) => m.id)])
       );
-      for (const m of llmCandidates) {
-        if (keyRow.freeOnly && !isModelKnownFree(conn.provider, m)) continue;
+      for (const m of audioModelIds) {
+        if (freeOnly && !isModelKnownFree(conn.provider, m)) continue;
         const mSpec = getModelSpec(conn.provider, m);
-        const isTts = isTtsModelIdentifier(conn.provider, m);
         const modelKey = `${prefix}/${m}`;
         if (!seenOpenAiIds.has(modelKey)) {
           seenOpenAiIds.add(modelKey);
@@ -481,52 +441,89 @@ gatewayRouter.get("/models", async (req: Request, res: Response) => {
           id: m,
           provider: prefix,
           name: mSpec?.label || m,
-          type: isTts ? "tts" : "text",
-          description: isTts
-            ? `${spec.label} speech synthesis (${m})`
-            : `${spec.label} AI text & script model (${m})`,
-          supported_parameters: isTts
-            ? getTtsSupportedParamsForProvider(conn.provider)
-            : ["temperature", "max_tokens", "system_prompt", "top_p", "stream"],
-          output_formats: isTts
-            ? getTtsOutputFormatsForProvider(conn.provider)
-            : ["text", "json"],
-          ...(isTts ? { supports_voice_clone: CLONING_PROVIDER_SET.has(conn.provider) } : {}),
-          created,
-        });
-      }
-
-      const builtinTts = BUILTIN_TTS_MODELS_BY_PROVIDER[conn.provider] || [];
-      for (const bm of builtinTts) {
-        if (keyRow.freeOnly && !isModelKnownFree(conn.provider, bm.id)) continue;
-        const modelKey = `${prefix}/${bm.id}`;
-        if (!seenOpenAiIds.has(modelKey)) {
-          seenOpenAiIds.add(modelKey);
-          openAiData.push({
-            id: modelKey,
-            object: "model",
-            created,
-            owned_by: prefix,
-          });
-        }
-        pushAppModel({
-          id: bm.id,
-          provider: prefix,
-          name: bm.name,
           type: "tts",
-          description: bm.description,
+          description: `${spec.label} text-to-speech synthesis (${m})`,
           supported_parameters: getTtsSupportedParamsForProvider(conn.provider),
           output_formats: getTtsOutputFormatsForProvider(conn.provider),
-          supports_voice_clone: false,
+          supports_voice_clone: CLONING_PROVIDER_SET.has(conn.provider),
           created,
         });
       }
+      continue;
     }
 
+    // LLM connections: emit text models + any TTS models (built-in or saved)
+    const llmCandidates = Array.from(
+      new Set([
+        ...savedList,
+        ...(savedList.length === 0 ? spec.models.map((m) => m.id) : []),
+      ])
+    );
+    for (const m of llmCandidates) {
+      if (freeOnly && !isModelKnownFree(conn.provider, m)) continue;
+      const mSpec = getModelSpec(conn.provider, m);
+      const isTts = isTtsModelIdentifier(conn.provider, m);
+      const modelKey = `${prefix}/${m}`;
+      if (!seenOpenAiIds.has(modelKey)) {
+        seenOpenAiIds.add(modelKey);
+        openAiData.push({
+          id: modelKey,
+          object: "model",
+          created,
+          owned_by: prefix,
+        });
+      }
+      pushAppModel({
+        id: m,
+        provider: prefix,
+        name: mSpec?.label || m,
+        type: isTts ? "tts" : "text",
+        description: isTts
+          ? `${spec.label} speech synthesis (${m})`
+          : `${spec.label} AI text & script model (${m})`,
+        supported_parameters: isTts
+          ? getTtsSupportedParamsForProvider(conn.provider)
+          : ["temperature", "max_tokens", "system_prompt", "top_p", "stream"],
+        output_formats: isTts
+          ? getTtsOutputFormatsForProvider(conn.provider)
+          : ["text", "json"],
+        ...(isTts ? { supports_voice_clone: CLONING_PROVIDER_SET.has(conn.provider) } : {}),
+        created,
+      });
+    }
+
+    const builtinTts = BUILTIN_TTS_MODELS_BY_PROVIDER[conn.provider] || [];
+    for (const bm of builtinTts) {
+      if (freeOnly && !isModelKnownFree(conn.provider, bm.id)) continue;
+      const modelKey = `${prefix}/${bm.id}`;
+      if (!seenOpenAiIds.has(modelKey)) {
+        seenOpenAiIds.add(modelKey);
+        openAiData.push({
+          id: modelKey,
+          object: "model",
+          created,
+          owned_by: prefix,
+        });
+      }
+      pushAppModel({
+        id: bm.id,
+        provider: prefix,
+        name: bm.name,
+        type: "tts",
+        description: bm.description,
+        supported_parameters: getTtsSupportedParamsForProvider(conn.provider),
+        output_formats: getTtsOutputFormatsForProvider(conn.provider),
+        supports_voice_clone: false,
+        created,
+      });
+    }
+  }
+
+  if (typeFilter !== "tts") {
     for (const p of PROVIDER_CATALOG) {
       if (p.kind === "search" || p.kind === "audio") continue;
       for (const m of p.models) {
-        if (keyRow.freeOnly && !isModelKnownFree(p.id, m.id)) continue;
+        if (freeOnly && !isModelKnownFree(p.id, m.id)) continue;
         const modelKey = `${p.id}/${m.id}`;
         if (!seenOpenAiIds.has(modelKey)) {
           seenOpenAiIds.add(modelKey);
@@ -539,12 +536,173 @@ gatewayRouter.get("/models", async (req: Request, res: Response) => {
         }
       }
     }
+  }
 
-    return res.json({
-      object: "list",
-      models: appModels,
-      data: openAiData,
+  const filteredData =
+    typeFilter === "tts"
+      ? appModels
+      : openAiData;
+
+  return {
+    object: "list",
+    models: appModels,
+    data: filteredData,
+  };
+}
+
+async function listGatewayProvidersPayload(params: {
+  userId: string;
+  freeOnly: boolean;
+  rawKind: string;
+}) {
+  const { userId, freeOnly, rawKind } = params;
+  let normalizedKind: "all" | "llm" | "search" | "audio" = "all";
+  if (rawKind && rawKind !== "all") {
+    if (rawKind === "llm" || rawKind === "chat" || rawKind === "text") {
+      normalizedKind = "llm";
+    } else if (rawKind === "search") {
+      normalizedKind = "search";
+    } else if (rawKind === "audio" || rawKind === "tts" || rawKind === "voice") {
+      normalizedKind = "audio";
+    } else {
+      throw new UpstreamHttpError(
+        `Unsupported kind "${rawKind}". Expected one of: llm, text, search, audio, tts, all.`,
+        400,
+        false
+      );
+    }
+  }
+
+  const userConns = await db
+    .select()
+    .from(providerConnections)
+    .where(
+      and(
+        eq(providerConnections.userId, userId),
+        eq(providerConnections.isActive, true)
+      )
+    );
+
+  const providers = userConns
+    .filter((conn) => decryptConnectionAllKeys(conn).length > 0 || conn.useServerKey)
+    .map((conn) => {
+      const spec = getProviderSpec(conn.provider);
+      const prefix = getConnectionPrefix(conn);
+      const preset = READY_MADE_PROVIDER_PRESETS.find(
+        (p) => p.key === prefix || p.id === conn.provider
+      );
+      const kind: "llm" | "search" | "audio" = isSearchProvider(conn.provider)
+        ? "search"
+        : isAudioProvider(conn.provider)
+          ? "audio"
+          : "llm";
+      const builtinAudioModels =
+        kind === "audio"
+          ? spec.models.map((m) => m.id)
+          : (BUILTIN_TTS_MODELS_BY_PROVIDER[conn.provider] || []).map((m) => m.id);
+      const rawModels = Array.from(
+        new Set([
+          ...(conn.defaultModel ? [conn.defaultModel] : []),
+          ...parseAvailableModels(conn.availableModels),
+          ...builtinAudioModels,
+        ])
+      );
+      const models = freeOnly
+        ? rawModels.filter((m) => isModelKnownFree(conn.provider, m))
+        : rawModels;
+
+      return {
+        id: prefix,
+        connection_id: conn.id,
+        provider: conn.provider,
+        prefix,
+        name: conn.name || spec.label,
+        label: spec.label,
+        description:
+          preset?.tagline ||
+          `${spec.label} — ${kind === "audio" ? "Text-to-Speech synthesis" : kind === "search" ? "Web search & extraction" : "AI text & speech gateway"}`,
+        status: "active",
+        kind,
+        default_model: conn.defaultModel || spec.models[0]?.id || null,
+        models,
+        capabilities: {
+          chat: kind === "llm",
+          text: kind === "llm",
+          tts: isTtsCapableProvider(conn.provider),
+          voice_clone: CLONING_PROVIDER_SET.has(conn.provider),
+          search: kind === "search",
+        },
+        circuit_status: conn.circuitStatus,
+        last_latency_ms: conn.lastLatencyMs,
+        created_at: conn.createdAt.toISOString(),
+      };
+    })
+    .filter((entry) => {
+      if (normalizedKind === "all") return true;
+      if (rawKind === "tts" || rawKind === "voice") {
+        return entry.capabilities.tts;
+      }
+      return entry.kind === normalizedKind;
+    })
+    .sort((a, b) => {
+      if (normalizedKind === "audio") {
+        const aDed = a.kind === "audio" ? 0 : 1;
+        const bDed = b.kind === "audio" ? 0 : 1;
+        if (aDed !== bDed) return aDed - bDed;
+      }
+      return 0;
     });
+
+  return {
+    object: "list",
+    providers,
+    data: providers,
+  };
+}
+
+gatewayRouter.get("/models", async (req: Request, res: Response) => {
+  try {
+    const keyRow = await authenticateGatewayKey(req);
+    const typeFilter =
+      typeof req.query.type === "string"
+        ? req.query.type.trim().toLowerCase()
+        : "";
+    const providerFilter =
+      typeof req.query.provider === "string"
+        ? req.query.provider.trim().toLowerCase()
+        : "";
+
+    const payload = await buildGatewayModelsPayload({
+      userId: keyRow.userId,
+      allowedCombo: keyRow.allowedCombo,
+      freeOnly: Boolean(keyRow.freeOnly),
+      typeFilter,
+      providerFilter,
+    });
+    return res.json(payload);
+  } catch (err: unknown) {
+    const status = err instanceof UpstreamHttpError ? err.statusCode : 401;
+    const message = err instanceof Error ? err.message : "Unauthorized";
+    return res.status(status).json({ error: message, message, type: "auth_error" });
+  }
+});
+
+gatewayRouter.get("/audio/models", async (req: Request, res: Response) => {
+  try {
+    const keyRow = await authenticateGatewayKey(req);
+    const providerFilter =
+      typeof req.query.provider === "string"
+        ? req.query.provider.trim().toLowerCase()
+        : "";
+
+    const payload = await buildGatewayModelsPayload({
+      userId: keyRow.userId,
+      allowedCombo: keyRow.allowedCombo,
+      freeOnly: Boolean(keyRow.freeOnly),
+      typeFilter: "tts",
+      providerFilter,
+    });
+    return res.json(payload);
   } catch (err: unknown) {
     const status = err instanceof UpstreamHttpError ? err.statusCode : 401;
     const message = err instanceof Error ? err.message : "Unauthorized";
@@ -559,97 +717,39 @@ gatewayRouter.get("/providers", async (req: Request, res: Response) => {
       typeof req.query.kind === "string"
         ? req.query.kind.trim().toLowerCase()
         : "";
-
-    let normalizedKind: "all" | "llm" | "search" | "audio" = "all";
-    if (rawKind && rawKind !== "all") {
-      if (rawKind === "llm" || rawKind === "chat" || rawKind === "text") {
-        normalizedKind = "llm";
-      } else if (rawKind === "search") {
-        normalizedKind = "search";
-      } else if (rawKind === "audio" || rawKind === "tts" || rawKind === "voice") {
-        normalizedKind = "audio";
-      } else {
-        const msg = `Unsupported kind "${rawKind}". Expected one of: llm, text, search, audio, tts, all.`;
-        return res.status(400).json({
-          error: msg,
-          message: msg,
-          type: "invalid_request_error",
-        });
-      }
-    }
-
-    const userConns = await db
-      .select()
-      .from(providerConnections)
-      .where(
-        and(
-          eq(providerConnections.userId, keyRow.userId),
-          eq(providerConnections.isActive, true)
-        )
-      );
-
-    const providers = userConns
-      .filter((conn) => decryptConnectionAllKeys(conn).length > 0 || conn.useServerKey)
-      .map((conn) => {
-        const spec = getProviderSpec(conn.provider);
-        const prefix = getConnectionPrefix(conn);
-        const preset = READY_MADE_PROVIDER_PRESETS.find(
-          (p) => p.key === prefix || p.id === conn.provider
-        );
-        const kind: "llm" | "search" | "audio" = isSearchProvider(conn.provider)
-          ? "search"
-          : isAudioProvider(conn.provider)
-            ? "audio"
-            : "llm";
-        const rawModels = Array.from(
-          new Set([
-            ...(conn.defaultModel ? [conn.defaultModel] : []),
-            ...parseAvailableModels(conn.availableModels),
-          ])
-        );
-        const models = keyRow.freeOnly
-          ? rawModels.filter((m) => isModelKnownFree(conn.provider, m))
-          : rawModels;
-
-        return {
-          id: prefix,
-          connection_id: conn.id,
-          provider: conn.provider,
-          prefix,
-          name: conn.name || spec.label,
-          label: spec.label,
-          description:
-            preset?.tagline ||
-            `${spec.label} — ${kind === "audio" ? "Text-to-Speech synthesis" : kind === "search" ? "Web search & extraction" : "AI text & speech gateway"}`,
-          status: "active",
-          kind,
-          default_model: conn.defaultModel || spec.models[0]?.id || null,
-          models,
-          capabilities: {
-            chat: kind === "llm",
-            text: kind === "llm",
-            tts: isTtsCapableProvider(conn.provider),
-            voice_clone: CLONING_PROVIDER_SET.has(conn.provider),
-            search: kind === "search",
-          },
-          circuit_status: conn.circuitStatus,
-          last_latency_ms: conn.lastLatencyMs,
-          created_at: conn.createdAt.toISOString(),
-        };
-      })
-      .filter((entry) => {
-        if (normalizedKind === "all") return true;
-        if (rawKind === "tts" || rawKind === "voice") {
-          return entry.capabilities.tts;
-        }
-        return entry.kind === normalizedKind;
-      });
-
-    return res.json({
-      object: "list",
-      providers,
-      data: providers,
+    const payload = await listGatewayProvidersPayload({
+      userId: keyRow.userId,
+      freeOnly: Boolean(keyRow.freeOnly),
+      rawKind,
     });
+    return res.json(payload);
+  } catch (err: unknown) {
+    const status = err instanceof UpstreamHttpError ? err.statusCode : 401;
+    const message = err instanceof Error ? err.message : "Unauthorized";
+    return res.status(status).json({
+      error: message,
+      message,
+      type:
+        status === 401
+          ? "auth_error"
+          : status === 400
+            ? "invalid_request_error"
+            : "gateway_error",
+    });
+  }
+});
+
+gatewayRouter.get("/audio/providers", async (req: Request, res: Response) => {
+  try {
+    const keyRow = await authenticateGatewayKey(req);
+    const dedicatedOnly =
+      req.query.dedicated === "true" || req.query.kind === "audio";
+    const payload = await listGatewayProvidersPayload({
+      userId: keyRow.userId,
+      freeOnly: Boolean(keyRow.freeOnly),
+      rawKind: dedicatedOnly ? "audio" : "tts",
+    });
+    return res.json(payload);
   } catch (err: unknown) {
     const status = err instanceof UpstreamHttpError ? err.statusCode : 401;
     const message = err instanceof Error ? err.message : "Unauthorized";
@@ -3075,7 +3175,7 @@ async function handleAudioSpeech(req: Request, res: Response) {
   }
 }
 
-gatewayRouter.get("/voices", async (req: Request, res: Response) => {
+async function handleListVoices(req: Request, res: Response) {
   try {
     const keyRow = await authenticateGatewayKey(req);
     const providerFilter =
@@ -3104,9 +3204,14 @@ gatewayRouter.get("/voices", async (req: Request, res: Response) => {
       type: status === 401 ? "auth_error" : "gateway_error",
     });
   }
-});
+}
+
+gatewayRouter.get("/voices", handleListVoices);
+gatewayRouter.get("/audio/voices", handleListVoices);
 
 gatewayRouter.post("/audio/speech", handleAudioSpeech);
+gatewayRouter.post("/audio/tts", handleAudioSpeech);
 gatewayRouter.post("/tts", handleAudioSpeech);
+
 
 

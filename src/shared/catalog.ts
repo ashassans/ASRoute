@@ -779,6 +779,22 @@ export const PROVIDER_CATALOG: ProviderSpec[] = [
         tierRank: "balanced",
       },
       {
+        id: "s2.1-pro-free",
+        label: "Fish Speech S2.1 Pro (Free)",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "balanced",
+      },
+      {
+        id: "s2-pro",
+        label: "Fish Speech S2 Pro",
+        inputPer1MUsd: 0,
+        outputPer1MUsd: 0,
+        capabilities: ["fast"],
+        tierRank: "balanced",
+      },
+      {
         id: "speech-1.5",
         label: "Fish Speech 1.5",
         inputPer1MUsd: 0,
