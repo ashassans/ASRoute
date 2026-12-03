@@ -1953,5 +1953,308 @@ test("dedicated audio providers are isolated from LLM chat routing and routed cl
   }
 });
 
+test("GET /v1/providers, GET /v1/voices, POST /v1/text, and POST /v1/tts provider field work end-to-end", async () => {
+  await ensureSchema();
+  const uid = "usr_extra_gateway_endpoints";
+  await db.delete(providerConnections).where(eq(providerConnections.userId, uid));
+  await db.delete(gatewayApiKeys).where(eq(gatewayApiKeys.userId, uid));
+  await db.delete(user).where(eq(user.id, uid));
+
+  await db.insert(user).values({
+    id: uid,
+    name: "Gateway Endpoints Tester",
+    email: "gateway-endpoints@example.com",
+    emailVerified: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+
+  const openaiSecret = "sk-secret-openai-do-not-leak";
+  const deepgramSecret = "dg-secret-key-do-not-leak";
+  const elevenSecret = "el-secret-key-do-not-leak";
+
+  await db.insert(providerConnections).values([
+    {
+      id: "conn_ep_openai",
+      userId: uid,
+      provider: "openai",
+      name: "OpenAI LLM & TTS",
+      encryptedApiKey: encryptSecret(openaiSecret),
+      defaultModel: "gpt-4.1-mini",
+      availableModels: JSON.stringify(["gpt-4.1-mini", "gpt-4o-mini-tts"]),
+      isActive: true,
+      createdAt: new Date(),
+    },
+    {
+      id: "conn_ep_deepgram",
+      userId: uid,
+      provider: "deepgram",
+      name: "Deepgram Voice",
+      encryptedApiKey: encryptSecret(deepgramSecret),
+      defaultModel: "aura-2-thalia-en",
+      availableModels: JSON.stringify(["aura-2-thalia-en"]),
+      isActive: true,
+      createdAt: new Date(),
+    },
+    {
+      id: "conn_ep_elevenlabs",
+      userId: uid,
+      provider: "elevenlabs",
+      name: "ElevenLabs Voice",
+      encryptedApiKey: encryptSecret(elevenSecret),
+      defaultModel: "eleven_flash_v2_5",
+      availableModels: JSON.stringify(["eleven_flash_v2_5"]),
+      isActive: true,
+      createdAt: new Date(),
+    },
+    {
+      id: "conn_ep_tavily",
+      userId: uid,
+      provider: "tavily",
+      name: "Tavily Search",
+      encryptedApiKey: encryptSecret("tvly-secret-do-not-leak"),
+      defaultModel: "tavily-search",
+      availableModels: JSON.stringify(["tavily-search"]),
+      isActive: true,
+      createdAt: new Date(),
+    },
+  ]);
+
+  const { rawKey, keyHash, keyPrefix } = generateGatewayApiKey();
+  await db.insert(gatewayApiKeys).values({
+    id: "gkey_ep_test",
+    userId: uid,
+    name: "Gateway All-Endpoints Key",
+    keyPrefix,
+    keyHash,
+    allowedCombo: "*",
+    isActive: true,
+    createdAt: new Date(),
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use("/v1", gatewayRouter);
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const fakeAudio = Buffer.from([0x49, 0x44, 0x33, 0x05, 0x06]);
+  const originalFetch = globalThis.fetch;
+  const seenUpstream: Array<{
+    url: string;
+    method: string;
+    auth: string | null;
+    body?: Record<string, unknown>;
+  }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const targetUrl = typeof input === "string" ? input : input.toString();
+    if (targetUrl.startsWith(baseUrl)) {
+      return originalFetch(input, init);
+    }
+
+    const headers = new Headers(init?.headers);
+    const method = (init?.method || "GET").toUpperCase();
+    const parsedBody = init?.body
+      ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+      : undefined;
+    seenUpstream.push({
+      url: targetUrl,
+      method,
+      auth: headers.get("authorization") || headers.get("xi-api-key"),
+      body: parsedBody,
+    });
+
+    if (targetUrl.includes("api.elevenlabs.io") && targetUrl.endsWith("/voices")) {
+      return new Response(
+        JSON.stringify({
+          voices: [
+            {
+              voice_id: "el_voice_custom_1",
+              name: "Aria Live",
+              labels: { language: "en" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (targetUrl.includes("api.deepgram.com") && targetUrl.includes("/speak")) {
+      return new Response(fakeAudio, {
+        status: 200,
+        headers: { "Content-Type": "audio/mpeg" },
+      });
+    }
+
+    if (targetUrl.includes("/chat/completions")) {
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: { role: "assistant", content: "Text endpoint works!" },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 9, completion_tokens: 4 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    // 1) GET /v1/providers requires auth
+    const unauthProviders = await originalFetch(`${baseUrl}/v1/providers`);
+    assert.equal(unauthProviders.status, 401);
+
+    // 2) GET /v1/providers returns all active providers cleanly without secret leakage
+    const providersRes = await originalFetch(`${baseUrl}/v1/providers`, {
+      headers: { Authorization: `Bearer ${rawKey}` },
+    });
+    assert.equal(providersRes.status, 200);
+    const providersRawText = await providersRes.text();
+    assert.ok(!providersRawText.includes(openaiSecret));
+    assert.ok(!providersRawText.includes(deepgramSecret));
+    assert.ok(!providersRawText.includes(elevenSecret));
+    const providersJson = JSON.parse(providersRawText) as {
+      object: string;
+      data: Array<{ provider: string; kind: string; capabilities: { tts: boolean; chat: boolean; search: boolean } }>;
+    };
+    assert.equal(providersJson.object, "list");
+    assert.equal(providersJson.data.length, 4);
+
+    // Filter by ?kind=audio
+    const audioProvidersRes = await originalFetch(`${baseUrl}/v1/providers?kind=audio`, {
+      headers: { Authorization: `Bearer ${rawKey}` },
+    });
+    assert.equal(audioProvidersRes.status, 200);
+    const audioProvidersJson = (await audioProvidersRes.json()) as {
+      data: Array<{ provider: string; kind: string }>;
+    };
+    assert.deepEqual(
+      audioProvidersJson.data.map((p) => p.provider).sort(),
+      ["deepgram", "elevenlabs"]
+    );
+
+    // Invalid kind -> 400
+    const badKindRes = await originalFetch(`${baseUrl}/v1/providers?kind=invalid`, {
+      headers: { Authorization: `Bearer ${rawKey}` },
+    });
+    assert.equal(badKindRes.status, 400);
+
+    // 3) GET /v1/voices lists voices across TTS connections & filters by ?provider=
+    const voicesRes = await originalFetch(`${baseUrl}/v1/voices`, {
+      headers: { Authorization: `Bearer ${rawKey}` },
+    });
+    assert.equal(voicesRes.status, 200);
+    const voicesJson = (await voicesRes.json()) as {
+      object: string;
+      voices: Array<{ id: string; voice_id: string; name: string; provider: string }>;
+    };
+    assert.equal(voicesJson.object, "list");
+    assert.ok(voicesJson.voices.some((v) => v.provider === "elevenlabs" && v.id === "el_voice_custom_1"));
+    assert.ok(voicesJson.voices.some((v) => v.provider === "deepgram" && v.id === "aura-2-thalia-en"));
+    assert.ok(voicesJson.voices.some((v) => v.provider === "openai" && v.id === "alloy"));
+
+    const dgVoicesRes = await originalFetch(`${baseUrl}/v1/voices?provider=deepgram`, {
+      headers: { Authorization: `Bearer ${rawKey}` },
+    });
+    assert.equal(dgVoicesRes.status, 200);
+    const dgVoicesJson = (await dgVoicesRes.json()) as {
+      voices: Array<{ provider: string }>;
+    };
+    assert.ok(dgVoicesJson.voices.length > 0);
+    assert.ok(dgVoicesJson.voices.every((v) => v.provider === "deepgram"));
+
+    // 4) POST /v1/text validates prompt and forwards system_prompt + prompt
+    const badTextRes = await originalFetch(`${baseUrl}/v1/text`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${rawKey}`,
+      },
+      body: JSON.stringify({ model: "auto", prompt: "   " }),
+    });
+    assert.equal(badTextRes.status, 400);
+
+    const textRes = await originalFetch(`${baseUrl}/v1/text`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${rawKey}`,
+      },
+      body: JSON.stringify({
+        model: "openai/gpt-4.1-mini",
+        system_prompt: "You are concise.",
+        prompt: "Say hi!",
+      }),
+    });
+    assert.equal(textRes.status, 200);
+    const textJson = (await textRes.json()) as {
+      object: string;
+      text: string;
+      content: string;
+      usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+    };
+    assert.equal(textJson.object, "text.completion");
+    assert.equal(textJson.text, "Text endpoint works!");
+    assert.equal(textJson.content, "Text endpoint works!");
+    assert.equal(textJson.usage.total_tokens, 13);
+    const chatUpstream = seenUpstream.find((u) => u.url.includes("/chat/completions"));
+    assert.ok(chatUpstream);
+    assert.deepEqual(chatUpstream.body?.messages, [
+      { role: "system", content: "You are concise." },
+      { role: "user", content: "Say hi!" },
+    ]);
+
+    // 5) POST /v1/tts with explicit provider routes directly to Deepgram even with ElevenLabs connected
+    const ttsDeepgramRes = await originalFetch(`${baseUrl}/v1/tts`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${rawKey}`,
+      },
+      body: JSON.stringify({
+        provider: "deepgram",
+        model: "aura-2-thalia-en",
+        voice: "aura-2-thalia-en",
+        text: "Hello from Deepgram TTS!",
+      }),
+    });
+    assert.equal(ttsDeepgramRes.status, 200);
+    assert.equal(ttsDeepgramRes.headers.get("x-asrouter-provider"), "deepgram");
+    assert.equal(ttsDeepgramRes.headers.get("x-asrouter-model"), "aura-2-thalia-en");
+    const dgReq = seenUpstream.find((u) => u.url.includes("api.deepgram.com"));
+    assert.ok(dgReq);
+    assert.equal(dgReq.auth, `Token ${deepgramSecret}`);
+    assert.equal(dgReq.body?.text, "Hello from Deepgram TTS!");
+
+    // Unknown/unconnected provider on /v1/tts -> 404 (no silent fallback)
+    const ttsMissingRes = await originalFetch(`${baseUrl}/v1/tts`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${rawKey}`,
+      },
+      body: JSON.stringify({
+        provider: "cartesia",
+        model: "auto",
+        text: "Should fail cleanly",
+      }),
+    });
+    assert.equal(ttsMissingRes.status, 404);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 
 

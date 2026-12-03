@@ -29,7 +29,12 @@ import {
   resolveRoutingTarget,
 } from "../routerEngine.ts";
 import { executeGatewayExtract, executeGatewaySearch } from "../searchEngine.ts";
-import { executeGatewaySpeech, type TtsAudioFormat } from "../ttsEngine.ts";
+import {
+  executeGatewaySpeech,
+  isTtsCapableProvider,
+  listGatewayVoices,
+  type TtsAudioFormat,
+} from "../ttsEngine.ts";
 import { validateOutboundUrlWithDns } from "../urlSafety.ts";
 import {
   decryptConnectionAllKeys,
@@ -271,6 +276,107 @@ gatewayRouter.get("/models", async (req: Request, res: Response) => {
   }
 });
 
+gatewayRouter.get("/providers", async (req: Request, res: Response) => {
+  try {
+    const keyRow = await authenticateGatewayKey(req);
+    const rawKind =
+      typeof req.query.kind === "string"
+        ? req.query.kind.trim().toLowerCase()
+        : "";
+
+    let normalizedKind: "all" | "llm" | "search" | "audio" = "all";
+    if (rawKind && rawKind !== "all") {
+      if (rawKind === "llm" || rawKind === "chat") {
+        normalizedKind = "llm";
+      } else if (rawKind === "search") {
+        normalizedKind = "search";
+      } else if (rawKind === "audio" || rawKind === "tts" || rawKind === "voice") {
+        normalizedKind = "audio";
+      } else {
+        return res.status(400).json({
+          error: {
+            message: `Unsupported kind "${rawKind}". Expected one of: llm, search, audio, tts, all.`,
+            type: "invalid_request_error",
+          },
+        });
+      }
+    }
+
+    const userConns = await db
+      .select()
+      .from(providerConnections)
+      .where(
+        and(
+          eq(providerConnections.userId, keyRow.userId),
+          eq(providerConnections.isActive, true)
+        )
+      );
+
+    const providers = userConns
+      .filter((conn) => decryptConnectionAllKeys(conn).length > 0 || conn.useServerKey)
+      .map((conn) => {
+        const spec = getProviderSpec(conn.provider);
+        const kind: "llm" | "search" | "audio" = isSearchProvider(conn.provider)
+          ? "search"
+          : isAudioProvider(conn.provider)
+            ? "audio"
+            : "llm";
+        const prefix = getConnectionPrefix(conn);
+        const rawModels = Array.from(
+          new Set([
+            ...(conn.defaultModel ? [conn.defaultModel] : []),
+            ...parseAvailableModels(conn.availableModels),
+          ])
+        );
+        const models = keyRow.freeOnly
+          ? rawModels.filter((m) => isModelKnownFree(conn.provider, m))
+          : rawModels;
+
+        return {
+          id: prefix,
+          connection_id: conn.id,
+          provider: conn.provider,
+          prefix,
+          name: conn.name,
+          label: spec.label,
+          kind,
+          default_model: conn.defaultModel || spec.models[0]?.id || null,
+          models,
+          capabilities: {
+            chat: kind === "llm",
+            tts: isTtsCapableProvider(conn.provider),
+            search: kind === "search",
+          },
+          circuit_status: conn.circuitStatus,
+          last_latency_ms: conn.lastLatencyMs,
+          created_at: conn.createdAt.toISOString(),
+        };
+      })
+      .filter((entry) => {
+        if (normalizedKind === "all") return true;
+        if (rawKind === "tts" || rawKind === "voice") {
+          return entry.capabilities.tts;
+        }
+        return entry.kind === normalizedKind;
+      });
+
+    return res.json({
+      object: "list",
+      data: providers,
+      providers,
+    });
+  } catch (err: unknown) {
+    const status = err instanceof UpstreamHttpError ? err.statusCode : 401;
+    const message = err instanceof Error ? err.message : "Unauthorized";
+    return res.status(status).json({
+      error: {
+        message,
+        type: status === 401 ? "auth_error" : "gateway_error",
+      },
+    });
+  }
+});
+
 gatewayRouter.post("/chat/completions", async (req: Request, res: Response) => {
   try {
     const keyRow = await authenticateGatewayKey(req);
@@ -441,6 +547,271 @@ gatewayRouter.post("/chat/completions", async (req: Request, res: Response) => {
       error: {
         message,
         type: status === 429 ? "rate_limit_error" : "gateway_error",
+      },
+    });
+  }
+});
+
+gatewayRouter.post("/text", async (req: Request, res: Response) => {
+  try {
+    const keyRow = await authenticateGatewayKey(req);
+    const body = (req.body || {}) as {
+      prompt?: unknown;
+      input?: unknown;
+      text?: unknown;
+      system_prompt?: unknown;
+      system?: unknown;
+      instructions?: unknown;
+      model?: unknown;
+      provider?: unknown;
+      stream?: unknown;
+      temperature?: unknown;
+      max_tokens?: unknown;
+      top_p?: unknown;
+      stop?: unknown;
+    };
+
+    const rawPrompt =
+      typeof body.prompt === "string"
+        ? body.prompt
+        : typeof body.input === "string"
+          ? body.input
+          : typeof body.text === "string"
+            ? body.text
+            : "";
+    if (!rawPrompt.trim()) {
+      return res.status(400).json({
+        error: {
+          message: "Request must include a non-empty 'prompt' string.",
+          type: "invalid_request_error",
+        },
+      });
+    }
+
+    const systemPrompt =
+      typeof body.system_prompt === "string"
+        ? body.system_prompt.trim()
+        : typeof body.system === "string"
+          ? body.system.trim()
+          : typeof body.instructions === "string"
+            ? body.instructions.trim()
+            : "";
+
+    let requestedModel =
+      typeof body.model === "string" && body.model.trim()
+        ? body.model.trim()
+        : "auto";
+    const requestedProvider =
+      typeof body.provider === "string" && body.provider.trim()
+        ? body.provider.trim()
+        : "";
+
+    if (
+      requestedProvider &&
+      requestedProvider.toLowerCase() !== "auto" &&
+      !requestedModel.includes("/")
+    ) {
+      const providerLower = requestedProvider.toLowerCase();
+      if (requestedModel.toLowerCase() === "auto") {
+        const userConns = await db
+          .select()
+          .from(providerConnections)
+          .where(
+            and(
+              eq(providerConnections.userId, keyRow.userId),
+              eq(providerConnections.isActive, true)
+            )
+          );
+        const matchedConn = userConns.find(
+          (c) =>
+            !isNonLlmProvider(c.provider) &&
+            (decryptConnectionAllKeys(c).length > 0 || c.useServerKey) &&
+            (c.provider.toLowerCase() === providerLower ||
+              getConnectionPrefix(c).toLowerCase() === providerLower ||
+              c.id.toLowerCase() === providerLower ||
+              c.name.trim().toLowerCase() === providerLower)
+        );
+        if (!matchedConn) {
+          return res.status(404).json({
+            error: {
+              message: `No active LLM connection found matching provider "${requestedProvider}".`,
+              type: "invalid_request_error",
+            },
+          });
+        }
+        const spec = getProviderSpec(matchedConn.provider);
+        const avail = parseAvailableModels(matchedConn.availableModels);
+        const chosenModel =
+          matchedConn.defaultModel?.trim() || avail[0] || spec.models[0]?.id || "auto";
+        requestedModel = `${getConnectionPrefix(matchedConn)}/${chosenModel}`;
+      } else {
+        requestedModel = `${requestedProvider}/${requestedModel}`;
+      }
+    }
+
+    if (
+      !(await isModelAllowedForKey(
+        keyRow.allowedCombo,
+        keyRow.userId,
+        requestedModel
+      ))
+    ) {
+      return res.status(403).json({
+        error: {
+          message: `This API key is scoped exclusively to combo "${keyRow.allowedCombo}".`,
+          type: "permission_error",
+        },
+      });
+    }
+
+    const messages: OpenAIChatMessage[] = [];
+    if (systemPrompt) {
+      messages.push({ role: "system", content: systemPrompt });
+    }
+    messages.push({ role: "user", content: rawPrompt });
+
+    const requestPayload: NormalizedCompletionRequest = {
+      model: requestedModel,
+      messages,
+      stream: Boolean(body.stream),
+      temperature:
+        typeof body.temperature === "number" ? body.temperature : undefined,
+      max_tokens:
+        typeof body.max_tokens === "number" ? body.max_tokens : undefined,
+      top_p: typeof body.top_p === "number" ? body.top_p : undefined,
+      stop:
+        typeof body.stop === "string" || Array.isArray(body.stop)
+          ? (body.stop as string | string[])
+          : undefined,
+    };
+
+    const abortController = new AbortController();
+    req.on("close", () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    if (requestPayload.stream) {
+      res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("Connection", "keep-alive");
+      res.setHeader("X-Accel-Buffering", "no");
+      req.socket?.setNoDelay?.(true);
+      res.flushHeaders?.();
+      res.write(": asrouter-stream\n\n");
+
+      const streamId = `txtcmpl-${crypto.randomBytes(8).toString("hex")}`;
+      const created = Math.floor(Date.now() / 1000);
+
+      try {
+        const result = await executeGatewayChatCompletion({
+          userId: keyRow.userId,
+          apiKeyId: keyRow.id,
+          apiKeyPrefix: keyRow.keyPrefix,
+          request: requestPayload,
+          freeOnly: Boolean(keyRow.freeOnly),
+          signal: abortController.signal,
+          onStreamDelta: (delta) => {
+            if (abortController.signal.aborted) return;
+            res.write(
+              `data: ${JSON.stringify({
+                id: streamId,
+                object: "text.completion.chunk",
+                created,
+                model: requestedModel,
+                delta: delta.content || "",
+                text: delta.content || "",
+                finish_reason: null,
+              })}\n\n`
+            );
+          },
+        });
+
+        if (abortController.signal.aborted) {
+          return res.end();
+        }
+
+        res.write(
+          `data: ${JSON.stringify({
+            id: streamId,
+            object: "text.completion.chunk",
+            created,
+            model: requestedModel,
+            delta: "",
+            text: "",
+            finish_reason: result.finishReason || "stop",
+            usage: {
+              prompt_tokens: result.promptTokens,
+              completion_tokens: result.completionTokens,
+              total_tokens: result.promptTokens + result.completionTokens,
+            },
+          })}\n\n`
+        );
+        res.write("data: [DONE]\n\n");
+        return res.end();
+      } catch (streamErr: unknown) {
+        if (!abortController.signal.aborted) {
+          const message =
+            streamErr instanceof Error
+              ? streamErr.message
+              : "Gateway stream error";
+          res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`);
+          res.write("data: [DONE]\n\n");
+        }
+        return res.end();
+      }
+    }
+
+    const result = await executeGatewayChatCompletion({
+      userId: keyRow.userId,
+      apiKeyId: keyRow.id,
+      apiKeyPrefix: keyRow.keyPrefix,
+      request: requestPayload,
+      freeOnly: Boolean(keyRow.freeOnly),
+      signal: abortController.signal,
+    });
+
+    return res.json({
+      id: result.id,
+      object: "text.completion",
+      created: Math.floor(Date.now() / 1000),
+      model: requestedModel,
+      text: result.content,
+      content: result.content,
+      finish_reason: result.finishReason,
+      usage: {
+        prompt_tokens: result.promptTokens,
+        completion_tokens: result.completionTokens,
+        total_tokens: result.promptTokens + result.completionTokens,
+      },
+      x_asrouter: {
+        resolved_provider: result.resolvedProvider,
+        resolved_model: result.resolvedModel,
+        combo: result.comboName,
+        detected_intent: result.detectedIntent,
+        latency_ms: result.latencyMs,
+        compressed: result.compressed,
+        cached: Boolean(result.cached),
+        fallback_hops: result.fallbackAttempts,
+      },
+    });
+  } catch (err: unknown) {
+    const status = err instanceof UpstreamHttpError ? err.statusCode : 500;
+    const message = err instanceof Error ? err.message : "Text gateway failure";
+    return res.status(status).json({
+      error: {
+        message,
+        type:
+          status === 401
+            ? "auth_error"
+            : status === 403
+              ? "permission_error"
+              : status === 429
+                ? "rate_limit_error"
+                : status === 400 || status === 404
+                  ? "invalid_request_error"
+                  : "gateway_error",
       },
     });
   }
@@ -2136,6 +2507,7 @@ async function handleAudioSpeech(req: Request, res: Response) {
     const keyRow = await authenticateGatewayKey(req);
     const body = (req.body || {}) as {
       model?: unknown;
+      provider?: unknown;
       input?: unknown;
       text?: unknown;
       voice?: unknown;
@@ -2156,7 +2528,7 @@ async function handleAudioSpeech(req: Request, res: Response) {
     if (!trimmedInput) {
       return res.status(400).json({
         error: {
-          message: "Request must include a non-empty 'input' string.",
+          message: "Request must include a non-empty 'input' or 'text' string.",
           type: "invalid_request_error",
         },
       });
@@ -2174,6 +2546,10 @@ async function handleAudioSpeech(req: Request, res: Response) {
       typeof body.model === "string" && body.model.trim()
         ? body.model.trim()
         : "auto";
+    const requestedProvider =
+      typeof body.provider === "string" && body.provider.trim()
+        ? body.provider.trim()
+        : undefined;
 
     if (
       !(await isModelAllowedForKey(
@@ -2239,6 +2615,7 @@ async function handleAudioSpeech(req: Request, res: Response) {
       signal: abortController.signal,
       request: {
         model: requestedModel,
+        provider: requestedProvider,
         input: trimmedInput,
         voice: typeof body.voice === "string" ? body.voice.trim() : undefined,
         response_format: rawFormat as TtsAudioFormat | undefined,
@@ -2278,6 +2655,38 @@ async function handleAudioSpeech(req: Request, res: Response) {
     });
   }
 }
+
+gatewayRouter.get("/voices", async (req: Request, res: Response) => {
+  try {
+    const keyRow = await authenticateGatewayKey(req);
+    const providerFilter =
+      typeof req.query.provider === "string"
+        ? req.query.provider.trim()
+        : undefined;
+
+    const voices = await listGatewayVoices({
+      userId: keyRow.userId,
+      provider: providerFilter,
+      freeOnly: Boolean(keyRow.freeOnly),
+    });
+
+    return res.json({
+      object: "list",
+      data: voices,
+      voices,
+    });
+  } catch (err: unknown) {
+    const status = err instanceof UpstreamHttpError ? err.statusCode : 401;
+    const message =
+      err instanceof Error ? err.message : "Failed to list voices";
+    return res.status(status).json({
+      error: {
+        message,
+        type: status === 401 ? "auth_error" : "gateway_error",
+      },
+    });
+  }
+});
 
 gatewayRouter.post("/audio/speech", handleAudioSpeech);
 gatewayRouter.post("/tts", handleAudioSpeech);

@@ -33,10 +33,22 @@ export type TtsAudioFormat = "mp3" | "opus" | "aac" | "flac" | "wav" | "pcm";
 export interface NormalizedTtsRequest {
   model: string;
   input: string;
+  provider?: string;
   voice?: string;
   response_format?: TtsAudioFormat;
   speed?: number;
   instructions?: string;
+}
+
+export interface GatewayVoiceEntry {
+  id: string;
+  voice_id: string;
+  name: string;
+  provider: string;
+  connection_id: string;
+  connection_name: string;
+  model: string;
+  language?: string;
 }
 
 export interface TtsExecutionResult {
@@ -253,7 +265,8 @@ interface TtsCandidate {
 
 async function resolveTtsCandidates(
   userId: string,
-  requestedModel: string
+  requestedModel: string,
+  requestedProvider?: string
 ): Promise<{
   comboName: string | null;
   candidates: TtsCandidate[];
@@ -283,6 +296,47 @@ async function resolveTtsCandidates(
   }
 
   const trimmed = requestedModel.trim() || "auto";
+  const trimmedProvider = (requestedProvider || "").trim();
+  const hasExplicitProvider =
+    Boolean(trimmedProvider) && trimmedProvider.toLowerCase() !== "auto";
+
+  if (hasExplicitProvider) {
+    const providerLower = trimmedProvider.toLowerCase();
+    const matchedProviderConns = llmConns.filter(
+      (c) =>
+        c.provider.toLowerCase() === providerLower ||
+        getConnectionPrefix(c).toLowerCase() === providerLower ||
+        c.id.toLowerCase() === providerLower ||
+        c.name.trim().toLowerCase() === providerLower
+    );
+    if (matchedProviderConns.length === 0) {
+      return { comboName: null, candidates: [] };
+    }
+    const slashIdx = trimmed.indexOf("/");
+    let effectiveModel = trimmed;
+    if (slashIdx > 0) {
+      const prefix = trimmed.slice(0, slashIdx).toLowerCase();
+      if (
+        matchedProviderConns.some(
+          (c) =>
+            c.provider.toLowerCase() === prefix ||
+            getConnectionPrefix(c).toLowerCase() === prefix
+        )
+      ) {
+        effectiveModel = trimmed.slice(slashIdx + 1).trim() || "auto";
+      }
+    }
+    const isAutoModel = effectiveModel.toLowerCase() === "auto";
+    return {
+      comboName: null,
+      candidates: matchedProviderConns.map((conn) => ({
+        conn,
+        model: resolveModelForConnection(conn, effectiveModel, isAutoModel),
+        tierId: `tts_${conn.id}`,
+      })),
+    };
+  }
+
   const normalizedComboName = trimmed
     .replace(/^(as-router-combo|as-router|combo)\//i, "")
     .toLowerCase();
@@ -919,7 +973,8 @@ export async function executeGatewaySpeech(params: {
   const startedAt = Date.now();
   const { comboName, candidates: rawCandidates } = await resolveTtsCandidates(
     params.userId,
-    params.request.model
+    params.request.model,
+    params.request.provider
   );
 
   const candidates = params.freeOnly
@@ -927,10 +982,13 @@ export async function executeGatewaySpeech(params: {
     : rawCandidates;
 
   if (candidates.length === 0) {
+    const providerHint = params.request.provider?.trim();
     throw new UpstreamHttpError(
       params.freeOnly && rawCandidates.length > 0
         ? `No free-tier TTS models matched for "${params.request.model}" (this API key is restricted to free models).`
-        : `No active TTS-compatible provider connection found for "${params.request.model}". Connect an Audio Provider (ElevenLabs, Deepgram, Cartesia, Fish Audio) or OpenAI/Gemini/Groq first.`,
+        : providerHint && providerHint.toLowerCase() !== "auto"
+          ? `No active TTS-compatible provider connection found matching provider "${providerHint}".`
+          : `No active TTS-compatible provider connection found for "${params.request.model}". Connect an Audio Provider (ElevenLabs, Deepgram, Cartesia, Fish Audio) or OpenAI/Gemini/Groq first.`,
       params.freeOnly && rawCandidates.length > 0 ? 403 : 404,
       false
     );
@@ -1236,3 +1294,332 @@ async function recordTtsLog(params: {
     // Non-fatal telemetry failure
   }
 }
+
+const OPENAI_VOICES = [
+  "alloy",
+  "echo",
+  "fable",
+  "onyx",
+  "nova",
+  "shimmer",
+  "coral",
+  "sage",
+  "ash",
+  "ballad",
+  "verse",
+];
+
+const GROQ_PLAYAI_VOICES = [
+  "Fritz-PlayAI",
+  "Arista-PlayAI",
+  "Atlas-PlayAI",
+  "Basil-PlayAI",
+  "Briggs-PlayAI",
+  "Calum-PlayAI",
+  "Celeste-PlayAI",
+  "Cheyenne-PlayAI",
+  "Chip-PlayAI",
+  "Cillian-PlayAI",
+  "Deedee-PlayAI",
+  "Gail-PlayAI",
+  "Indigo-PlayAI",
+  "Mason-PlayAI",
+  "Mikail-PlayAI",
+  "Mitch-PlayAI",
+  "Quinn-PlayAI",
+  "Thunder-PlayAI",
+];
+
+const DEEPGRAM_VOICES = [
+  "aura-2-thalia-en",
+  "aura-2-andromeda-en",
+  "aura-2-apollo-en",
+  "aura-2-aries-en",
+  "aura-2-asteria-en",
+  "aura-2-athena-en",
+  "aura-2-aurora-en",
+  "aura-2-draco-en",
+  "aura-2-hera-en",
+  "aura-2-hermes-en",
+  "aura-2-hyperion-en",
+  "aura-2-luna-en",
+  "aura-2-orion-en",
+  "aura-2-zeus-en",
+];
+
+const ELEVENLABS_DEFAULT_VOICES: Array<{
+  id: string;
+  name: string;
+  language?: string;
+}> = [
+  { id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel" },
+  { id: "EXAVITQu4vr4xnSDxMaL", name: "Bella" },
+  { id: "pNInz6obpgDQGcFmaJgB", name: "Adam" },
+  { id: "ErXwobaYiN019PkySvjV", name: "Antoni" },
+  { id: "VR6AewLTigWG4xSOukaG", name: "Arnold" },
+  { id: "MF3mGyEYCl7XYWbV9V6O", name: "Elli" },
+  { id: "TxGEqnHWrfWFTfGW9XjX", name: "Josh" },
+  { id: "onwK4e9ZLuTAKqWW03F9", name: "Daniel" },
+];
+
+const CARTESIA_DEFAULT_VOICES: Array<{
+  id: string;
+  name: string;
+  language?: string;
+}> = [
+  { id: "a0e99841-438c-4a64-b679-ae501e7d6091", name: "Barbershop Man" },
+  { id: "79a125e8-cd45-4c13-8a67-188112f4dd22", name: "British Lady" },
+  { id: "694f9389-aac1-45b6-b726-9d9369183238", name: "Reflective Woman" },
+  { id: "b7d50908-b17c-442d-ad8d-810c63997ed9", name: "California Girl" },
+];
+
+const FISH_DEFAULT_VOICES: Array<{ id: string; name: string }> = [
+  { id: "default", name: "Default Reference Voice" },
+];
+
+const TTS_CAPABLE_NON_AUDIO_PROVIDERS = new Set([
+  "openai",
+  "gemini",
+  "groq",
+  "custom",
+]);
+
+export function isTtsCapableProvider(providerId: string): boolean {
+  return (
+    isAudioProvider(providerId) ||
+    TTS_CAPABLE_NON_AUDIO_PROVIDERS.has(providerId.toLowerCase())
+  );
+}
+
+async function fetchLiveElevenLabsVoices(
+  conn: typeof providerConnections.$inferSelect,
+  apiKey: string
+): Promise<Array<{ id: string; name: string; language?: string }> | null> {
+  try {
+    const spec = getProviderSpec(conn.provider);
+    const base = (conn.baseUrl || spec.defaultBaseUrl).replace(/\/+$/, "");
+    const url = (
+      await validateOutboundUrlWithDns(`${base}/voices`, "provider base URL")
+    ).toString();
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { "xi-api-key": apiKey },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      voices?: Array<{ voice_id?: string; name?: string; labels?: Record<string, string> }>;
+    };
+    if (!Array.isArray(data?.voices) || data.voices.length === 0) return null;
+    return data.voices
+      .filter((v) => typeof v.voice_id === "string" && v.voice_id.trim())
+      .slice(0, 50)
+      .map((v) => ({
+        id: String(v.voice_id).trim(),
+        name: (typeof v.name === "string" && v.name.trim()) || String(v.voice_id),
+        language: v.labels?.language || undefined,
+      }));
+  } catch {
+    return null;
+  }
+}
+
+async function fetchLiveCartesiaVoices(
+  conn: typeof providerConnections.$inferSelect,
+  apiKey: string
+): Promise<Array<{ id: string; name: string; language?: string }> | null> {
+  try {
+    const spec = getProviderSpec(conn.provider);
+    const base = (conn.baseUrl || spec.defaultBaseUrl).replace(/\/+$/, "");
+    const url = (
+      await validateOutboundUrlWithDns(`${base}/voices`, "provider base URL")
+    ).toString();
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        "X-API-Key": apiKey,
+        "Cartesia-Version": "2024-06-10",
+      },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return null;
+    const raw = (await res.json()) as
+      | Array<{ id?: string; name?: string; language?: string }>
+      | { data?: Array<{ id?: string; name?: string; language?: string }> };
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : null;
+    if (!list || list.length === 0) return null;
+    return list
+      .filter((v) => typeof v.id === "string" && v.id.trim())
+      .slice(0, 50)
+      .map((v) => ({
+        id: String(v.id).trim(),
+        name: (typeof v.name === "string" && v.name.trim()) || String(v.id),
+        language: typeof v.language === "string" ? v.language : undefined,
+      }));
+  } catch {
+    return null;
+  }
+}
+
+export async function listGatewayVoices(params: {
+  userId: string;
+  provider?: string;
+  freeOnly?: boolean;
+}): Promise<GatewayVoiceEntry[]> {
+  await ensureSchema();
+  const userConns = await db
+    .select()
+    .from(providerConnections)
+    .where(
+      and(
+        eq(providerConnections.userId, params.userId),
+        eq(providerConnections.isActive, true)
+      )
+    );
+
+  const filterLower = (params.provider || "").trim().toLowerCase();
+  const hasFilter = Boolean(filterLower) && filterLower !== "auto";
+
+  const ttsConns = userConns.filter((c) => {
+    if (!isTtsCapableProvider(c.provider)) return false;
+    if (decryptConnectionAllKeys(c).length === 0) return false;
+    if (hasFilter) {
+      return (
+        c.provider.toLowerCase() === filterLower ||
+        getConnectionPrefix(c).toLowerCase() === filterLower ||
+        c.id.toLowerCase() === filterLower ||
+        c.name.trim().toLowerCase() === filterLower
+      );
+    }
+    return true;
+  });
+
+  const results: GatewayVoiceEntry[] = [];
+  for (const conn of ttsConns) {
+    const resolvedModel = resolveModelForConnection(conn, "auto", true);
+    if (params.freeOnly && !isModelKnownFree(conn.provider, resolvedModel)) {
+      continue;
+    }
+
+    const prefix = getConnectionPrefix(conn);
+    const keys = decryptConnectionAllKeys(conn);
+    const firstKey = keys[0] || "";
+
+    if (conn.provider === "elevenlabs") {
+      const live = firstKey
+        ? await fetchLiveElevenLabsVoices(conn, firstKey)
+        : null;
+      const list = live || ELEVENLABS_DEFAULT_VOICES;
+      for (const v of list) {
+        results.push({
+          id: v.id,
+          voice_id: v.id,
+          name: v.name,
+          provider: prefix,
+          connection_id: conn.id,
+          connection_name: conn.name,
+          model: resolvedModel,
+          ...(v.language ? { language: v.language } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (conn.provider === "cartesia") {
+      const live = firstKey
+        ? await fetchLiveCartesiaVoices(conn, firstKey)
+        : null;
+      const list = live || CARTESIA_DEFAULT_VOICES;
+      for (const v of list) {
+        results.push({
+          id: v.id,
+          voice_id: v.id,
+          name: v.name,
+          provider: prefix,
+          connection_id: conn.id,
+          connection_name: conn.name,
+          model: resolvedModel,
+          ...(v.language ? { language: v.language } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (conn.provider === "deepgram") {
+      for (const v of DEEPGRAM_VOICES) {
+        results.push({
+          id: v,
+          voice_id: v,
+          name: v,
+          provider: prefix,
+          connection_id: conn.id,
+          connection_name: conn.name,
+          model: resolvedModel,
+          language: "en",
+        });
+      }
+      continue;
+    }
+
+    if (conn.provider === "fish-audio") {
+      for (const v of FISH_DEFAULT_VOICES) {
+        results.push({
+          id: v.id,
+          voice_id: v.id,
+          name: v.name,
+          provider: prefix,
+          connection_id: conn.id,
+          connection_name: conn.name,
+          model: resolvedModel,
+        });
+      }
+      continue;
+    }
+
+    if (conn.provider === "gemini") {
+      for (const v of GEMINI_PREBUILT_VOICES) {
+        results.push({
+          id: v,
+          voice_id: v,
+          name: v,
+          provider: prefix,
+          connection_id: conn.id,
+          connection_name: conn.name,
+          model: resolvedModel,
+        });
+      }
+      continue;
+    }
+
+    if (conn.provider === "groq") {
+      for (const v of GROQ_PLAYAI_VOICES) {
+        results.push({
+          id: v,
+          voice_id: v,
+          name: v,
+          provider: prefix,
+          connection_id: conn.id,
+          connection_name: conn.name,
+          model: resolvedModel,
+        });
+      }
+      continue;
+    }
+
+    // openai / custom OpenAI-compatible TTS
+    for (const v of OPENAI_VOICES) {
+      results.push({
+        id: v,
+        voice_id: v,
+        name: v,
+        provider: prefix,
+        connection_id: conn.id,
+        connection_name: conn.name,
+        model: resolvedModel,
+      });
+    }
+  }
+
+  return results;
+}
+
